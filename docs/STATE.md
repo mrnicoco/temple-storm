@@ -6,26 +6,35 @@ Short, living status of the project. Update it every time a phase starts or clos
 
 | | |
 |---|---|
-| Latest validated version | `v00-base` (tag), folder `~/blender_bake_demo/temple_storm/v00_base/` |
+| Latest validated version | `v01-webgpu` (tag), folder `~/blender_bake_demo/temple_storm/v01_webgpu/` |
 | Phase in progress | None |
-| Next phase | Phase 1 — WebGPU foundation (`v01-webgpu`) |
+| Next phase | Phase 2 — Stone materials (`v02-stone`) |
+| Open decisions for the next phase | Bake strategy: tileable texture set + per-vertex wear (A, recommended) or unique per-object bakes (B); granite color variety (grey, pink, mixed) |
 | Public site | https://temple-storm.pages.dev (Cloudflare Pages project `temple-storm`, deployed from `site/` by `.github/workflows/deploy.yml`) |
+
+## Versions
+
+| Version | Folder | Site | Phase record |
+|---|---|---|---|
+| `v00-base` | `temple_storm/v00_base/` | `/v00-base/` | — |
+| `v01-webgpu` | `temple_storm/v01_webgpu/` | `/v01-webgpu/` | `docs/phases/01-webgpu/README.md` |
 
 ## Decisions taken
 
 | Date | Phase | Decision |
 |---|---|---|
-| 2026-11-24 | 1 | Pin three.js **r187** (`three@0.187.0`, released 2026-10-30). |
-| 2026-11-24 | 1 | Particle density: **dense, about 10× v00** during impacts (v00 peaks near 8k live particles; target on the order of 80k, tuned by measurement against the frame budget). |
+| 2026-11-24 | 1 | Pin three.js **r187** (`three@0.187.0`). |
 | 2026-11-24 | 1 | WebGPU only, no WebGL fallback. |
-| 2026-11-24 | site | Home page hero framing kept as is (title over the render). |
+| 2026-11-24 | 1 | "Dense" particles: 10× small particles (grit, sparks, splashes), 3× dust clouds, measured at 90 FPS during impacts. |
+| 2026-11-24 | 1 | Dust softened by height above terrain; depth-based soft particles only for mist. |
+| 2026-11-24 | site | Home page hero framing kept as is. |
 
-## v00-base contents
+## Working setup
 
-- `temple_v00_base.blend` (scenes: StormRuins, BakeDemo, Scene); Blender currently works on this file.
-- `storm_ruins.glb` (191 nodes: Terrain + 190 pieces), `storm_ruins.html` (viewer with the GLB embedded), `storm_ruins_v1_backup.html` (same viewer before sound and temple strikes).
-- Published copy: `site/v00-base/index.html`, live at https://temple-storm.pages.dev/v00-base/.
-- Git: `main` at the `v00-base` tag.
+- **Local clone** of the repository on the Mac: `~/blender_bake_demo/temple_storm/repo`. Work happens there, on a branch `phase/NN-name`; commits and pushes use git with the GitHub CLI as credential helper.
+- **Development page**: `http://localhost:8765/temple_storm/repo/web/viewer_template.html` (append `?demo` for the demo shot). With no scene embedded, it loads `repo/build/storm_ruins.glb`.
+- **Viewer tools**: `P` stats panel, `C` before/after toggle (Phase 1: particle density), `?demo`, debug flags `?nosoft`, `?nobloom`, `?nopost`; `window.__storm` and `window.__perf` for scripted checks.
+- **Benchmark protocol**: demo camera (16, 9, −16) → (−1, 4, −33); 3 s warm-up, 3 s idle, then two `release()` waves measured over 6 s with a requestAnimationFrame frame-time recorder; report average FPS, 95th percentile and worst frame. Do not take screenshots during a measurement.
 
 ## Closing a phase: website steps
 
@@ -38,15 +47,12 @@ In addition to `docs/PLAN.md` section 4.5:
 
 ## Environment notes
 
-- Serve pages over HTTP: start the Blender-hosted server (`127.0.0.1:8765`, root `~/blender_bake_demo`), then open for example `http://localhost:8765/temple_storm/v00_base/storm_ruins.html`. The Chrome extension cannot open `file://` URLs.
+- Serve pages over HTTP: start the Blender-hosted server (`127.0.0.1:8765`, root `~/blender_bake_demo`). The Chrome extension cannot open `file://` URLs.
 - The server and the Blender connector stop when Blender quits; restart the server after relaunching Blender.
-- Large or binary files to GitHub: upload from the Mac with `/opt/homebrew/bin/gh` (signed in as mrnicoco on github.com, scopes `repo`, `workflow`, `read:org`, `gist`). The Claude GitHub MCP Connector app has access to this repository only, and cannot write workflow files (`.github/workflows/`); push those from the Mac.
+- GitHub: push with git/`gh` from the Mac (`/opt/homebrew/bin/gh`, signed in as mrnicoco on github.com, scopes `repo`, `workflow`, `read:org`, `gist`). The Claude GitHub MCP Connector app has access to this repository only and cannot write workflow files.
 - The GitHub CLI also holds an expired login for `github.advanced-schema.com`; unrelated to this project.
-
-## Pending maintenance
-
-- `actions/checkout@v4` and `actions/setup-node@v4` run on deprecated Node.js 20; move to newer major versions during Phase 1.
 
 ## Known issues carried forward
 
-See the table in `docs/PLAN.md`, section 1.
+- Hero shot of the flythrough partly blocked by an object close to the lens (since v00).
+- See also `docs/PLAN.md` section 1 and the limitations in each phase record.

@@ -25,6 +25,10 @@ body.cine #skip{opacity:1;pointer-events:auto}
 #sound{position:fixed;left:20px;bottom:16px;z-index:6;font:inherit;font-size:12px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:6px 14px;cursor:pointer;transition:color .2s,border-color .2s}
 #sound.on{color:var(--accent);border-color:rgba(255,180,106,.5)}
 body.cine #sound{bottom:calc(11vh + 16px)}
+#perf{position:fixed;left:16px;top:16px;z-index:6;font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--panel);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border:1px solid var(--line);border-radius:10px;padding:10px 12px;color:var(--text);white-space:pre;pointer-events:none}
+#perf[hidden]{display:none}
+#cmp{position:fixed;left:50%;top:16px;transform:translateX(-50%);z-index:6;font-size:12px;letter-spacing:.06em;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:6px 14px;pointer-events:none;opacity:0;transition:opacity .4s}
+#cmp.show{opacity:1}
 #ui{position:fixed;top:16px;right:16px;width:252px;padding:16px;background:var(--panel);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border:1px solid var(--line);border-radius:14px;z-index:2;opacity:0;pointer-events:none;transition:opacity 1.2s}
 body.free #ui{opacity:1;pointer-events:auto}
 #ui h2{margin:0 0 2px;font:500 18px/1.2 "Cormorant Garamond",Georgia,serif;letter-spacing:.08em}
@@ -48,8 +52,10 @@ body.free #hint{opacity:1}
 </style>
 <script type="importmap">
 {"imports":{
-  "three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
-  "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/",
+  "three":"https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
+  "three/webgpu":"https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
+  "three/tsl":"https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.tsl.js",
+  "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/",
   "rapier":"https://cdn.jsdelivr.net/npm/@dimforge/rapier3d-compat@0.14.0/rapier.es.js"
 }}
 </script>
@@ -69,6 +75,8 @@ body.free #hint{opacity:1}
     <button class="b" id="bStrike">Lightning<kbd>L</kbd></button>
     <button class="b" id="bReset">Reset ruins<kbd>R</kbd></button>
     <button class="b" id="bTemple" style="grid-column:1/-1">Strike the temple<kbd>T</kbd></button>
+    <button class="b" id="bDensity">Dense particles<kbd>C</kbd></button>
+    <button class="b" id="bPerf">Stats<kbd>P</kbd></button>
     <button class="b" id="bReplay" style="grid-column:1/-1">Replay flythrough</button>
   </div>
   <div class="label">Storm</div>
@@ -79,18 +87,23 @@ body.free #hint{opacity:1}
   <label class="row">High quality <input type="checkbox" id="hq" checked></label>
 </div>
 <div id="hint">Drag to orbit · Scroll to zoom · Double-click to drop a boulder</div>
+<div id="perf" hidden></div>
+<div id="cmp"></div>
 
 <script type="module">
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
+import { Fn, If, uniform, float, int, vec2, vec3, vec4, ivec2, uv, time, attribute, storage, instancedArray, instanceIndex,
+  positionLocal, positionView, normalize, mix, smoothstep, saturate, exp, pow, dot, floor, oneMinus, select, sin, fract,
+  textureLoad, pass, renderOutput, convertToTexture, screenUV, mx_fractal_noise_float, cameraViewMatrix, varying,
+  clamp as tclamp, max as tmax, min as tmin } from 'three/tsl';
+import { bloom } from 'three/addons/tsl/display/BloomNode.js';
+import { softParticles } from 'three/addons/tsl/utils/SoftParticles.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import * as RAPIER_NS from 'rapier';
 const RAPIER = RAPIER_NS.default ?? RAPIER_NS;
+const PARAMS = new URLSearchParams(location.search);
+const DEMO = PARAMS.has('demo');
 
 const DATA = { glb: '__GLB__' };
 const T_SIZE = 130, T_N = 161, T_HALF = T_SIZE / 2, T_STEP = T_SIZE / (T_N - 1);
@@ -154,65 +167,104 @@ function boxUV(geo, scale) {
   geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
 }
 
-// ---------------- particles ----------------
-const PVERT = `
-attribute float aSize; attribute float aAlpha; attribute vec3 aColor;
-uniform float uScale; varying float vA; varying vec3 vC; varying float vD;
-void main(){ vec4 mv = modelViewMatrix * vec4(position,1.0); gl_PointSize = aSize * uScale / max(-mv.z, 0.1);
-  gl_Position = projectionMatrix * mv; vA = aAlpha; vC = aColor; vD = -mv.z; }`;
-const PFRAG = `
-uniform sampler2D uMap; uniform vec3 uFogColor; uniform float uFogDensity, uFogAmt, uFogFade, uLight;
-varying float vA; varying vec3 vC; varying float vD;
-void main(){ vec4 t = texture2D(uMap, gl_PointCoord); float f = 1.0 - exp(-uFogDensity*uFogDensity*vD*vD);
-  vec3 c = mix(vC * uLight, uFogColor, f * uFogAmt); float a = t.a * vA * (1.0 - f * uFogFade);
-  if (a < 0.003) discard; gl_FragColor = vec4(c, a); }`;
+// ---------------- GPU particles (WebGPU compute) ----------------
+// Simulation runs entirely on the GPU. The CPU only writes newly emitted particles into a small
+// staging buffer; a compute pass copies them into a ring buffer, and a second pass integrates all
+// live particles. Sprites read the same storage buffers directly.
 const particleSystems = [];
-class Particles {
+const P_dt = uniform(0), P_wind = uniform(new THREE.Vector3()), P_fog = uniform(0.017);
+let simClock = 0;
+const fmod = (x, m) => x.sub(floor(x.div(m)).mul(m));
+function makeHeightSampler(tex) {
+  return Fn(([p]) => {
+    const g = tclamp(p.xz.add(T_HALF).div(T_STEP), 0.0, T_N - 1.001);
+    const i0 = floor(g), f = g.sub(i0);
+    const ix = int(i0.x), iz = int(i0.y);
+    const h = (dx, dz) => textureLoad(tex, ivec2(ix.add(dx), iz.add(dz))).x;
+    return mix(mix(h(0, 0), h(1, 0), f.x), mix(h(0, 1), h(1, 1), f.x), f.y);
+  });
+}
+class GPUParticles {
   constructor(max, o) {
-    Object.assign(this, { max, g: o.gravity || 0, drag: o.drag || 0, windF: o.wind || 0, ground: !!o.ground, cursor: 0 });
-    this.pos = new Float32Array(max * 3); this.col = new Float32Array(max * 3); this.size = new Float32Array(max); this.alpha = new Float32Array(max);
-    this.vel = new Float32Array(max * 3); this.life = new Float32Array(max); this.maxLife = new Float32Array(max);
-    this.s0 = new Float32Array(max); this.s1 = new Float32Array(max); this.a0 = new Float32Array(max);
-    const geo = new THREE.BufferGeometry();
-    const att = (arr, n) => { const a = new THREE.BufferAttribute(arr, n); a.setUsage(THREE.DynamicDrawUsage); return a; };
-    geo.setAttribute('position', att(this.pos, 3)); geo.setAttribute('aColor', att(this.col, 3));
-    geo.setAttribute('aSize', att(this.size, 1)); geo.setAttribute('aAlpha', att(this.alpha, 1));
-    this.mat = new THREE.ShaderMaterial({
-      vertexShader: PVERT, fragmentShader: PFRAG, transparent: true, depthWrite: false,
-      blending: o.additive ? THREE.AdditiveBlending : THREE.NormalBlending,
-      uniforms: { uMap: { value: o.texture }, uScale: { value: 800 }, uFogColor: { value: new THREE.Color() }, uFogDensity: { value: 0.02 },
-        uFogAmt: { value: o.additive ? 0 : 1 }, uFogFade: { value: o.additive ? 1 : 0 }, uLight: { value: 1 } },
-    });
-    this.lit = !o.additive;
-    this.points = new THREE.Points(geo, this.mat); this.points.frustumCulled = false; this.points.renderOrder = o.order || 1;
+    this.max = max; this.stageMax = o.stage || 4096; this.n = 0; this.cursor = 0;
+    this.expiry = new Float32Array(max); this.lit = !o.additive;
+    const mk = () => new THREE.StorageInstancedBufferAttribute(new Float32Array(this.stageMax * 4), 4);
+    this.stage = [mk(), mk(), mk(), mk()];
+    const S = this.stage.map(a => storage(a, 'vec4', this.stageMax));
+    const A = instancedArray(max, 'vec4'), B = instancedArray(max, 'vec4');   // A: pos.xyz, age   B: vel.xyz, life
+    const C = instancedArray(max, 'vec4'), D = instancedArray(max, 'vec4');   // C: rgb, alpha     D: size start, size end
+    this.uCount = uniform(0, 'uint'); this.uCursor = uniform(0, 'uint');
+    const count = this.uCount, cursor = this.uCursor;
+    this.spawnNode = Fn(() => {
+      If(instanceIndex.lessThan(count), () => {
+        const dst = instanceIndex.add(cursor).mod(max);
+        A.element(dst).assign(S[0].element(instanceIndex));
+        B.element(dst).assign(S[1].element(instanceIndex));
+        C.element(dst).assign(S[2].element(instanceIndex));
+        D.element(dst).assign(S[3].element(instanceIndex));
+      });
+    })().compute(this.stageMax);
+    const g = float(o.gravity || 0), drag = float(o.drag || 0), windF = float(o.wind || 0);
+    const ground = o.ground ? o.heightSampler : null;
+    this.updateNode = Fn(() => {
+      const a = A.element(instanceIndex), b = B.element(instanceIndex);
+      If(a.w.lessThan(b.w), () => {
+        const vel = b.xyz.toVar();
+        vel.y.subAssign(g.mul(P_dt));
+        vel.assign(vel.mul(exp(drag.negate().mul(P_dt))).add(vec3(P_wind.x, 0, P_wind.z).mul(windF).mul(P_dt)));
+        const pos = a.xyz.add(vel.mul(P_dt)).toVar();
+        if (ground) {
+          const h = ground(pos);
+          If(pos.y.lessThan(h), () => { pos.y.assign(h); vel.y.mulAssign(-0.25); vel.x.mulAssign(0.5); vel.z.mulAssign(0.5); });
+        }
+        a.assign(vec4(pos, a.w.add(P_dt)));
+        b.assign(vec4(vel, b.w));
+      });
+    })().compute(max);
+
+    const mat = new THREE.SpriteNodeMaterial({ transparent: true, depthWrite: false, fog: !o.additive,
+      blending: o.additive ? THREE.AdditiveBlending : THREE.NormalBlending });
+    const aA = A.toAttribute(), aB = B.toAttribute(), aC = C.toAttribute(), aD = D.toAttribute();
+    const t = saturate(aA.w.div(tmax(aB.w, 1e-4)));
+    mat.positionNode = aA.xyz;
+    // Cap the on-screen size relative to distance (v00's GL points were capped by the GPU), so a puff
+    // close to the lens never becomes a full-screen quad.
+    const camDist = cameraViewMatrix.mul(vec4(aA.xyz, 1.0)).z.negate();
+    mat.scaleNode = select(aA.w.lessThan(aB.w), tmin(mix(aD.x, aD.y, t), camDist.mul(o.maxScreen || 0.3)), 0.0);
+    this.uLight = uniform(1);
+    mat.colorNode = this.lit ? aC.xyz.mul(this.uLight) : aC.xyz;
+    const r = uv().sub(0.5).length().mul(2.0);
+    let op = aC.w.mul(smoothstep(0.0, 0.08, t)).mul(oneMinus(smoothstep(0.55, 1.0, t)))
+      .mul(pow(saturate(oneMinus(r)), o.falloff || 1.6)).mul(o.inner ?? 1);
+    op = op.mul(smoothstep(0.4, 2.0, positionView.z.negate()));   // fade out right in front of the lens
+    // Cheap ground softening: fade by height above the terrain (computed per particle, not per pixel).
+    if (o.groundFade) op = op.mul(varying(smoothstep(0.0, mix(aD.x, aD.y, t).mul(o.groundFade), aA.y.sub(o.heightSampler(aA.xyz)))));
+    if (o.additive) op = op.mul(exp(P_fog.mul(positionView.z).pow(2).negate()));
+    if (o.soft && !PARAMS.has('nosoft')) op = softParticles({ opacity: op, distance: o.soft });
+    mat.opacityNode = op;
+    this.sprite = new THREE.Sprite(mat);
+    this.sprite.count = max; this.sprite.frustumCulled = false; this.sprite.renderOrder = o.order || 1;
     particleSystems.push(this);
   }
-  emit(x, y, z, vx, vy, vz, life, s0, s1, r, g, b, a) {
-    const i = this.cursor; this.cursor = (i + 1) % this.max; const j = i * 3;
-    this.pos[j] = x; this.pos[j + 1] = y; this.pos[j + 2] = z; this.vel[j] = vx; this.vel[j + 1] = vy; this.vel[j + 2] = vz;
-    this.col[j] = r; this.col[j + 1] = g; this.col[j + 2] = b;
-    this.life[i] = this.maxLife[i] = life; this.s0[i] = s0; this.s1[i] = s1; this.a0[i] = a; this.size[i] = s0; this.alpha[i] = 0;
+  emit(x, y, z, vx, vy, vz, life, s0, s1, r, g, b, a, age = 0) {
+    if (this.n >= this.stageMax) return;
+    const i = this.n++, j = i * 4, s0a = this.stage[0].array, s1a = this.stage[1].array, s2a = this.stage[2].array, s3a = this.stage[3].array;
+    s0a[j] = x; s0a[j + 1] = y; s0a[j + 2] = z; s0a[j + 3] = age;
+    s1a[j] = vx; s1a[j + 1] = vy; s1a[j + 2] = vz; s1a[j + 3] = life;
+    s2a[j] = r; s2a[j + 1] = g; s2a[j + 2] = b; s2a[j + 3] = a;
+    s3a[j] = s0; s3a[j + 1] = s1; s3a[j + 2] = 0; s3a[j + 3] = 0;
+    this.expiry[(this.cursor + i) % this.max] = simClock + life - age;
   }
-  update(dt, wind) {
-    const damp = Math.exp(-this.drag * dt);
-    for (let i = 0; i < this.max; i++) {
-      if (this.life[i] <= 0) { this.alpha[i] = 0; continue; }
-      this.life[i] -= dt; const t = 1 - Math.max(this.life[i], 0) / this.maxLife[i], j = i * 3;
-      this.vel[j + 1] -= this.g * dt;
-      this.vel[j] = this.vel[j] * damp + wind.x * this.windF * dt;
-      this.vel[j + 1] *= damp;
-      this.vel[j + 2] = this.vel[j + 2] * damp + wind.z * this.windF * dt;
-      this.pos[j] += this.vel[j] * dt; this.pos[j + 1] += this.vel[j + 1] * dt; this.pos[j + 2] += this.vel[j + 2] * dt;
-      if (this.ground) {
-        const h = heightAt(this.pos[j], this.pos[j + 2]);
-        if (this.pos[j + 1] < h) { this.pos[j + 1] = h; this.vel[j + 1] *= -0.25; this.vel[j] *= 0.5; this.vel[j + 2] *= 0.5; }
-      }
-      this.size[i] = lerp(this.s0[i], this.s1[i], t);
-      this.alpha[i] = this.a0[i] * smooth(0, 0.08, t) * (1 - smooth(0.55, 1, t));
+  flush(renderer) {
+    if (this.n > 0) {
+      for (const a of this.stage) { a.clearUpdateRanges(); a.addUpdateRange(0, this.n * 4); a.needsUpdate = true; }
+      this.uCount.value = this.n; this.uCursor.value = this.cursor;
+      renderer.compute(this.spawnNode);
+      this.cursor = (this.cursor + this.n) % this.max; this.n = 0;
     }
-    const a = this.points.geometry.attributes;
-    a.position.needsUpdate = a.aSize.needsUpdate = a.aAlpha.needsUpdate = a.aColor.needsUpdate = true;
+    renderer.compute(this.updateNode);
   }
+  alive() { let c = 0; for (let i = 0; i < this.max; i++) if (this.expiry[i] > simClock) c++; return c; }
 }
 
 // ---------------- synthesized audio ----------------
@@ -287,14 +339,17 @@ try {
   await RAPIER.init();
 
   // ---------------- renderer, scene, camera ----------------
-  const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+  if (!navigator.gpu) throw new Error('This version needs WebGPU: use a recent Chrome, Edge or Safari on desktop.');
+  const renderer = new THREE.WebGPURenderer({ antialias: false, powerPreference: 'high-performance' });
   let pixelRatio = Math.min(devicePixelRatio, 1.75);
   renderer.setPixelRatio(pixelRatio);
   renderer.setSize(innerWidth, innerHeight);
   renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.3;
+  await renderer.init();
+  if (!renderer.backend.isWebGPUBackend) throw new Error('WebGPU is not available in this browser, so this version cannot run.');
   document.body.prepend(renderer.domElement);
 
   const scene = new THREE.Scene();
@@ -319,33 +374,24 @@ try {
   const MOON_COL = new THREE.Color('#9db3e0'), FLASH_COL = new THREE.Color('#e6ecff');
 
   // ---------------- sky dome ----------------
-  const sky = new THREE.Mesh(new THREE.SphereGeometry(500, 48, 24), new THREE.ShaderMaterial({
-    side: THREE.BackSide, depthWrite: false, depthTest: false, fog: false,
-    uniforms: { uTime: { value: 0 }, uFlash: { value: 0 }, uFlashDir: { value: new THREE.Vector3(1, 0.4, 0) },
-      uZenith: { value: new THREE.Color('#070a10') }, uHorizon: { value: new THREE.Color('#2a3444') }, uFogColor: { value: FOG.clone() } },
-    vertexShader: `varying vec3 vDir; void main(){ vDir = position; vec4 p = projectionMatrix * modelViewMatrix * vec4(position,1.0); gl_Position = p.xyww; }`,
-    fragmentShader: `
-      uniform float uTime, uFlash; uniform vec3 uFlashDir, uZenith, uHorizon, uFogColor; varying vec3 vDir;
-      float h(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }
-      float n(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
-        return mix(mix(h(i), h(i+vec2(1,0)), f.x), mix(h(i+vec2(0,1)), h(i+vec2(1,1)), f.x), f.y); }
-      float fbm(vec2 p){ float s = 0.0, a = 0.5; for (int i = 0; i < 5; i++){ s += a*n(p); p = p*2.03 + vec2(1.7,9.2); a *= 0.5; } return s; }
-      void main(){
-        vec3 d = normalize(vDir);
-        vec3 col = mix(uHorizon, uZenith, smoothstep(0.0, 0.55, d.y));
-        vec2 uv = d.xz / (max(d.y, 0.0) + 0.14);
-        vec2 drift = vec2(uTime * 0.018, uTime * 0.009);
-        float c = fbm(uv * 1.1 + drift);
-        float c2 = fbm(uv * 2.7 - drift * 1.6 + c * 1.5);
-        float cloud = smoothstep(0.32, 0.8, c * 0.65 + c2 * 0.5);
-        vec3 cloudCol = mix(vec3(0.012,0.015,0.022), vec3(0.07,0.085,0.115), c2);
-        col = mix(col, cloudCol, cloud * smoothstep(-0.05, 0.12, d.y));
-        float fl = pow(max(dot(d, normalize(uFlashDir)), 0.0), 5.0);
-        col += uFlash * vec3(0.55,0.62,0.85) * (0.12 + fl * 2.2) * (0.35 + cloud * 1.2);
-        col = mix(uFogColor, col, smoothstep(-0.03, 0.2, d.y));
-        gl_FragColor = vec4(col, 1.0);
-      }`,
-  }));
+  const skyU = { flash: uniform(0), flashDir: uniform(new THREE.Vector3(1, 0.4, 0).normalize()) };
+  const cvec = c => { const k = new THREE.Color(c); return vec3(k.r, k.g, k.b); };
+  const skyMat = new THREE.MeshBasicNodeMaterial({ side: THREE.BackSide, depthWrite: false, depthTest: false, fog: false });
+  skyMat.colorNode = Fn(() => {
+    const d = normalize(positionLocal);
+    const col = mix(cvec('#2a3444'), cvec('#070a10'), smoothstep(0.0, 0.55, d.y)).toVar();
+    const p = d.xz.div(tmax(d.y, 0.0).add(0.14));
+    const drift = vec2(time.mul(0.018), time.mul(0.009));
+    const c1 = mx_fractal_noise_float(vec3(p.mul(1.1).add(drift), 0.0), 4, 2.0, 0.5).mul(0.5).add(0.5);
+    const c2 = mx_fractal_noise_float(vec3(p.mul(2.7).sub(drift.mul(1.6)).add(c1.mul(1.5)), 3.7), 4, 2.0, 0.5).mul(0.5).add(0.5);
+    const cloud = smoothstep(0.32, 0.8, c1.mul(0.65).add(c2.mul(0.5)));
+    const cloudCol = mix(vec3(0.012, 0.015, 0.022), vec3(0.07, 0.085, 0.115), c2);
+    col.assign(mix(col, cloudCol, cloud.mul(smoothstep(-0.05, 0.12, d.y))));
+    const fl = pow(tmax(dot(d, skyU.flashDir), 0.0), 5.0);
+    col.addAssign(vec3(0.55, 0.62, 0.85).mul(skyU.flash).mul(fl.mul(2.2).add(0.12)).mul(cloud.mul(1.2).add(0.35)));
+    return mix(cvec('#1c2430'), col, smoothstep(-0.03, 0.2, d.y));
+  })();
+  const sky = new THREE.Mesh(new THREE.SphereGeometry(500, 48, 24), skyMat);
   sky.renderOrder = -10; sky.frustumCulled = false; scene.add(sky);
 
   // ---------------- materials ----------------
@@ -368,9 +414,15 @@ try {
 
   // ---------------- load the Blender scene ----------------
   setMsg('Unpacking the Blender scene…'); await nextFrame();
-  const bin = atob(DATA.glb), buf = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
-  const gltf = await new GLTFLoader().parseAsync(buf.buffer, '');
+  let glbBuffer;
+  if (DATA.glb.length > 64) {
+    const bin = atob(DATA.glb), buf = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
+    glbBuffer = buf.buffer;
+  } else {
+    glbBuffer = await (await fetch(PARAMS.get('glb') || '../build/storm_ruins.glb')).arrayBuffer();
+  }
+  const gltf = await new GLTFLoader().parseAsync(glbBuffer, '');
   gltf.scene.updateMatrixWorld(true);
   const meshes = []; gltf.scene.traverse(o => { if (o.isMesh) meshes.push(o); });
   let terrain = null; const pieces = [];
@@ -402,13 +454,18 @@ try {
   let tIndex = tg.index ? new Uint32Array(tg.index.array) : Uint32Array.from({ length: tpos.count }, (_, i) => i);
 
   // ---------------- particles ----------------
-  const dust = new Particles(3500, { texture: softer, gravity: -0.15, drag: 1.4, wind: 0.5 });
-  const gravel = new Particles(1800, { texture: soft, gravity: 9.8, drag: 0.3, ground: true });
-  const fire = new Particles(700, { texture: soft, additive: true, gravity: -1.5, drag: 1.2, wind: 0.15, order: 3 });
-  const embers = new Particles(700, { texture: soft, additive: true, gravity: -0.6, drag: 0.4, wind: 0.6, order: 3 });
-  const splash = new Particles(1200, { texture: soft, additive: true, gravity: 6, drag: 0, order: 2 });
-  const mist = new Particles(70, { texture: softer, drag: 0, wind: 0, order: 0 });
-  for (const s of particleSystems) scene.add(s.points);
+  const heightTex = new THREE.DataTexture(grid, T_N, T_N, THREE.RedFormat, THREE.FloatType);
+  heightTex.magFilter = heightTex.minFilter = THREE.NearestFilter;
+  heightTex.needsUpdate = true;
+  const heightSampler = makeHeightSampler(heightTex);
+  let DENS = 10;                                   // particle density multiplier (C toggles 10x / 1x)
+  const dust = new GPUParticles(40000, { stage: 8192, gravity: -0.15, drag: 1.4, wind: 0.5, falloff: 2.0, inner: 0.55, heightSampler, groundFade: 0.35 });
+  const gravel = new GPUParticles(24000, { stage: 8192, gravity: 9.8, drag: 0.3, ground: true, heightSampler, falloff: 1.2 });
+  const fire = new GPUParticles(4000, { additive: true, gravity: -1.5, drag: 1.2, wind: 0.15, order: 3 });
+  const embers = new GPUParticles(4000, { additive: true, gravity: -0.6, drag: 0.4, wind: 0.6, order: 3 });
+  const splash = new GPUParticles(16000, { additive: true, gravity: 6, drag: 0, order: 2 });
+  const mist = new GPUParticles(256, { stage: 128, drag: 0, wind: 0, order: 0, falloff: 2.0, inner: 0.55, soft: 3, maxScreen: 0.6 });
+  for (const s of particleSystems) scene.add(s.sprite);
 
   // ---------------- rain ----------------
   const RAIN_N = 22000, RB = 70, RH = 46;
@@ -417,22 +474,24 @@ try {
     for (let i = 0; i < RAIN_N; i++) { const x = Math.random() * RB, y = Math.random() * RH, z = Math.random() * RB;
       p.set([x, y, z, x, y, z], i * 6); t[i * 2] = 0; t[i * 2 + 1] = 1; }
     rainGeo.setAttribute('position', new THREE.BufferAttribute(p, 3)); rainGeo.setAttribute('aTail', new THREE.BufferAttribute(t, 1)); }
-  const rainMat = new THREE.ShaderMaterial({
-    transparent: true, depthWrite: false, fog: false,
-    uniforms: { uTime: { value: 0 }, uCam: { value: new THREE.Vector3() }, uWind: { value: new THREE.Vector3() }, uFlash: { value: 0 } },
-    vertexShader: `attribute float aTail; uniform float uTime; uniform vec3 uCam, uWind; varying float vA;
-      void main(){ const float H = ${RH}.0, B = ${RB}.0, S = 24.0, L = 0.75;
-        vec3 p = position; float c = mod(p.y - uTime * S, H); float ft = (H - c) / S;
-        vec3 w = vec3(p.x + uWind.x * ft, 0.0, p.z + uWind.z * ft);
-        w.x = uCam.x + mod(w.x - uCam.x + B * 0.5, B) - B * 0.5;
-        w.z = uCam.z + mod(w.z - uCam.z + B * 0.5, B) - B * 0.5;
-        w.y = uCam.y - H * 0.45 + c;
-        w -= normalize(vec3(uWind.x, -S, uWind.z)) * L * aTail;
-        vec4 mv = viewMatrix * vec4(w, 1.0);
-        vA = (1.0 - aTail * 0.95) * smoothstep(B * 0.55, 3.0, -mv.z) * smoothstep(0.8, 5.0, -mv.z);
-        gl_Position = projectionMatrix * mv; }`,
-    fragmentShader: `uniform float uFlash; varying float vA; void main(){ gl_FragColor = vec4(vec3(0.55,0.62,0.75) * (1.0 + uFlash * 4.0), 0.2 * vA); }`,
-  });
+  const rainU = { cam: uniform(new THREE.Vector3()), wind: uniform(new THREE.Vector3()), flash: uniform(0) };
+  const rainMat = new THREE.LineBasicNodeMaterial({ transparent: true, depthWrite: false, fog: false });
+  const tail = attribute('aTail', 'float');
+  rainMat.positionNode = Fn(() => {
+    const H = float(RH), Bx = float(RB), S = float(24.0);
+    const p = attribute('position', 'vec3');
+    const c = fmod(p.y.sub(time.mul(S)), H);
+    const ft = H.sub(c).div(S);
+    const wx = p.x.add(rainU.wind.x.mul(ft)), wz = p.z.add(rainU.wind.z.mul(ft));
+    const x = rainU.cam.x.add(fmod(wx.sub(rainU.cam.x).add(Bx.mul(0.5)), Bx)).sub(Bx.mul(0.5));
+    const z = rainU.cam.z.add(fmod(wz.sub(rainU.cam.z).add(Bx.mul(0.5)), Bx)).sub(Bx.mul(0.5));
+    const y = rainU.cam.y.sub(H.mul(0.45)).add(c);
+    const dir = normalize(vec3(rainU.wind.x, S.negate(), rainU.wind.z));
+    return vec3(x, y, z).sub(dir.mul(0.75).mul(tail));
+  })();
+  const viewDist = positionView.z.negate();
+  rainMat.opacityNode = oneMinus(tail.mul(0.95)).mul(oneMinus(smoothstep(3.0, RB * 0.55, viewDist))).mul(smoothstep(0.8, 5.0, viewDist)).mul(0.2);
+  rainMat.colorNode = vec3(0.55, 0.62, 0.75).mul(rainU.flash.mul(4.0).add(1.0));
   const rain = new THREE.LineSegments(rainGeo, rainMat); rain.frustumCulled = false; rain.renderOrder = 4; scene.add(rain);
 
   // ---------------- braziers ----------------
@@ -460,7 +519,10 @@ try {
 
   function makeTerrainCollider() {
     if (terrainCollider) world.removeCollider(terrainCollider, true);
-    const cd = RAPIER.ColliderDesc.trimesh(new Float32Array(tpos.array), tIndex).setFriction(0.9).setRestitution(0.05);
+    // Heightfield: rows along Z, heights stored column by column (verified numerically).
+    const hs = new Float32Array(T_N * T_N);
+    for (let ix = 0; ix < T_N; ix++) for (let iz = 0; iz < T_N; iz++) hs[ix * T_N + iz] = grid[iz * T_N + ix];
+    const cd = RAPIER.ColliderDesc.heightfield(T_N - 1, T_N - 1, hs, { x: T_SIZE, y: 1, z: T_SIZE }).setFriction(0.9).setRestitution(0.05);
     terrainCollider = world.createCollider(cd);
   }
   function removeBody(b) { world.removeRigidBody(b.body); scene.remove(b.mesh); b.mesh.geometry.dispose(); }
@@ -470,7 +532,7 @@ try {
     if (world) world.free();
     terrainCollider = null;
     world = new RAPIER.World({ x: 0, y: -9.81, z: 0 }); world.timestep = 1 / 60;
-    tpos.array.set(tpos0); tcol.array.set(tcol0); tpos.needsUpdate = tcol.needsUpdate = true; tg.computeVertexNormals(); rebuildGrid();
+    tpos.array.set(tpos0); tcol.array.set(tcol0); tpos.needsUpdate = tcol.needsUpdate = true; tg.computeVertexNormals(); rebuildGrid(); heightTex.needsUpdate = true;
     makeTerrainCollider();
     const s = new THREE.Vector3(), c = new THREE.Vector3();
     for (const p of pieces) {
@@ -537,20 +599,21 @@ try {
     }
     if (!touched) return;
     tpos.needsUpdate = tcol.needsUpdate = true; tg.computeVertexNormals();
+    heightTex.needsUpdate = true;
     colliderDirty = true;
   }
   const DUST_COL = [0.08, 0.078, 0.08];
   function dustBurst(x, y, z, s, big = false) {
-    const n = Math.floor(clamp(25 + 45 * s, 10, big ? 220 : 120));
+    const nb = clamp(25 + 45 * s, 10, big ? 220 : 120), n = Math.floor(nb * (DENS > 1 ? 3 : 1)), am = DENS > 1 ? 0.5 : 1, sm = DENS > 1 ? 0.7 : 1;
     for (let i = 0; i < n; i++) {
       const a = rand(0, 6.283), sp = rand(0.8, 3.5) * Math.sqrt(s), k = rand(0.7, 1.1);
       dust.emit(x + rand(-0.6, 0.6) * s, y + rand(0, 0.5), z + rand(-0.6, 0.6) * s, Math.cos(a) * sp, rand(0.4, 2.2) * Math.sqrt(s), Math.sin(a) * sp,
-        rand(2.2, 4.8), rand(0.8, 1.6) * Math.sqrt(s), rand(3.5, 7) * Math.sqrt(s), DUST_COL[0] * k, DUST_COL[1] * k, DUST_COL[2] * k, rand(0.18, 0.32));
+        rand(2.2, 4.8), rand(0.8, 1.6) * Math.sqrt(s) * sm, rand(3.5, 7) * Math.sqrt(s) * sm, DUST_COL[0] * k, DUST_COL[1] * k, DUST_COL[2] * k, rand(0.18, 0.32) * am);
     }
-    const m = Math.floor(n * 0.6);
+    const m = Math.floor(nb * 0.6 * DENS);
     for (let i = 0; i < m; i++) {
       const a = rand(0, 6.283), sp = rand(1, 5) * Math.sqrt(s), k = rand(0.5, 1);
-      gravel.emit(x, y + 0.3, z, Math.cos(a) * sp, rand(2.5, 7) * Math.sqrt(s), Math.sin(a) * sp, rand(1.2, 2.4), rand(0.07, 0.16), rand(0.05, 0.12), 0.22 * k, 0.2 * k, 0.18 * k, 1);
+      gravel.emit(x, y + 0.3, z, Math.cos(a) * sp, rand(2.5, 7) * Math.sqrt(s), Math.sin(a) * sp, rand(1.2, 2.4), rand(0.07, 0.16) * sm, rand(0.05, 0.12) * sm, 0.08 * k, 0.075 * k, 0.07 * k, 1);
     }
   }
   let shakeAmp = 0; const shakeOff = new THREE.Vector3();
@@ -626,7 +689,7 @@ try {
     const mesh = new THREE.LineSegments(g, boltMat); mesh.frustumCulled = false; mesh.renderOrder = 5; scene.add(mesh);
     const pulses = [0]; for (let i = 0, n = 1 + (Math.random() * 3 | 0); i < n; i++) pulses.push(pulses[pulses.length - 1] + rand(0.06, 0.16));
     strike = { t: 0, pulses, mesh, power: rand(0.7, 1.2) };
-    sky.material.uniforms.uFlashDir.value.set(x, 45, z).normalize();
+    skyU.flashDir.value.set(x, 45, z).normalize();
     const camD = camera.position.distanceTo(bottom);
     pendingThunder.push(target ? { at: simTime + 0.02, a: 1, close: true } : { at: simTime + camD / 110 + rand(0.2, 0.6), a: clamp(70 / camD, 0.15, 0.6), close: camD < 45 });
   }
@@ -652,7 +715,7 @@ try {
       p.body.applyImpulse({ x: dir.x * k + rand(-1, 1) * m, y: rand(1, 3) * m, z: dir.z * k + rand(-1, 1) * m }, true);
       p.body.applyTorqueImpulse({ x: rand(-1, 1) * m, y: rand(-1, 1) * m, z: rand(-1, 1) * m }, true);
     }
-    for (let i = 0; i < 160; i++) {
+    for (let i = 0; i < 160 * DENS; i++) {
       const v = _v.set(rand(-1, 1), rand(-0.2, 1), rand(-1, 1)).normalize().multiplyScalar(rand(3, 11));
       splash.emit(pt.x, pt.y, pt.z, v.x, v.y, v.z, rand(0.5, 1.4), rand(0.07, 0.14), 0.02, 6, 6.5, 9, 1);
     }
@@ -674,42 +737,37 @@ try {
     pendingThunder = pendingThunder.filter(th => { if (simTime >= th.at) { sfx.thunder(th.a, th.close); shakeAmp = Math.min(1.4, shakeAmp + th.a * 0.35); return false; } return true; });
   }
 
-  // ---------------- post-processing ----------------
-  const composer = new EffectComposer(renderer);
-  composer.addPass(new RenderPass(scene, camera));
-  const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.55, 0.6, 0.9);
-  composer.addPass(bloom);
-  composer.addPass(new OutputPass());
-  const grade = new ShaderPass({
-    uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uFlash: { value: 0 }, uAspect: { value: 1 } },
-    vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
-    fragmentShader: `
-      uniform sampler2D tDiffuse; uniform float uTime, uFlash, uAspect; varying vec2 vUv;
-      float rnd(vec2 p){ return fract(sin(dot(p, vec2(12.9898,78.233)) + uTime * 3.17) * 43758.5453); }
-      void main(){
-        vec2 c = vUv - 0.5; float r2 = dot(c * vec2(uAspect, 1.0), c * vec2(uAspect, 1.0));
-        vec2 off = c * 0.0035 * r2;
-        vec3 col = vec3(texture2D(tDiffuse, vUv - off).r, texture2D(tDiffuse, vUv).g, texture2D(tDiffuse, vUv + off).b);
-        float l = dot(col, vec3(0.299,0.587,0.114));
-        col = mix(vec3(l), col, 0.8);
-        col *= vec3(0.97, 1.0, 1.05);
-        col += vec3(0.0, 0.006, 0.018) * (1.0 - smoothstep(0.0, 0.4, l));
-        col = (col - 0.5) * 1.07 + 0.5;
-        col += uFlash * 0.05;
-        col *= 1.0 - smoothstep(0.18, 0.95, r2) * 0.62;
-        col += (rnd(vUv * 1371.3) - 0.5) * 0.045;
-        gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
-      }`,
-  });
-  composer.addPass(grade);
+  // ---------------- post-processing (node render pipeline) ----------------
+  const pipeline = new THREE.RenderPipeline(renderer);
+  pipeline.outputColorTransform = false;                 // tone mapping is applied explicitly, before the grade
+  const scenePass = pass(scene, camera);
+  const sceneColor = scenePass.getTextureNode('output');
+  const bloomPass = bloom(sceneColor, 0.55, 0.6, 0.9);
+  const toned = convertToTexture(renderOutput(PARAMS.has('nobloom') ? sceneColor : sceneColor.add(bloomPass)));
+  const gradeU = { flash: uniform(0), aspect: uniform(1) };
+  pipeline.outputNode = Fn(() => {
+    const u = screenUV;
+    const c = u.sub(0.5);
+    const ca = c.mul(vec2(gradeU.aspect, 1.0));
+    const r2 = dot(ca, ca);
+    const off = c.mul(0.0035).mul(r2);
+    const col = vec3(toned.sample(u.sub(off)).x, toned.sample(u).y, toned.sample(u.add(off)).z).toVar();
+    const l = dot(col, vec3(0.299, 0.587, 0.114));
+    col.assign(mix(vec3(l), col, 0.8));
+    col.mulAssign(vec3(0.97, 1.0, 1.05));
+    col.addAssign(vec3(0.0, 0.006, 0.018).mul(oneMinus(smoothstep(0.0, 0.4, l))));
+    col.assign(col.sub(0.5).mul(1.07).add(0.5));
+    col.addAssign(gradeU.flash.mul(0.05));
+    col.mulAssign(oneMinus(smoothstep(0.18, 0.95, r2).mul(0.62)));
+    const n = fract(sin(dot(u.mul(1371.3), vec2(12.9898, 78.233)).add(time.mul(3.17))).mul(43758.5453));
+    col.addAssign(n.sub(0.5).mul(0.045));
+    return vec4(saturate(col), 1.0);
+  })();
 
   function resize() {
     camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
     renderer.setPixelRatio(pixelRatio); renderer.setSize(innerWidth, innerHeight);
-    composer.setPixelRatio(pixelRatio); composer.setSize(innerWidth, innerHeight);
-    grade.uniforms.uAspect.value = camera.aspect;
-    const scale = innerHeight * pixelRatio / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2));
-    for (const s of particleSystems) s.mat.uniforms.uScale.value = scale;
+    gradeU.aspect.value = camera.aspect;
   }
   addEventListener('resize', resize); resize();
 
@@ -765,7 +823,7 @@ try {
   $('auto').onchange = e => autoWaves = e.target.checked;
   $('freq').onchange = e => { frequent = e.target.checked; nextStrike = Math.min(nextStrike, 1); };
   $('hq').onchange = e => {
-    const hq = e.target.checked; bloom.enabled = hq; renderer.shadowMap.enabled = hq;
+    const hq = e.target.checked; bloomPass.strength.value = hq ? 0.55 : 0; renderer.shadowMap.enabled = hq; moon.castShadow = hq;
     scene.traverse(o => { if (o.material) o.material.needsUpdate = true; });
     pixelRatio = hq ? Math.min(devicePixelRatio, 1.75) : 1; resize();
   };
@@ -774,11 +832,21 @@ try {
   $('bRelease').onclick = release; $('bStrike').onclick = () => triggerStrike(); $('bReset').onclick = reset;
   $('bReplay').onclick = () => { buildWorld(); startIntro(); };
   $('bTemple').onclick = () => strikeTemple();
+  const cmpEl = $('cmp'); let cmpTimer = 0;
+  function setDensity(d) {
+    DENS = d; $('bDensity').textContent = ''; $('bDensity').append(d > 1 ? 'Dense particles' : 'v00 particles', Object.assign(document.createElement('kbd'), { textContent: 'C' }));
+    cmpEl.textContent = d > 1 ? 'After: dense GPU particles (v01)' : 'Before: v00 particle density'; cmpEl.classList.add('show');
+    clearTimeout(cmpTimer); cmpTimer = setTimeout(() => cmpEl.classList.remove('show'), 1800);
+  }
+  const perfEl = $('perf');
+  const togglePerf = () => { perfEl.hidden = !perfEl.hidden; };
+  $('bDensity').onclick = () => setDensity(DENS > 1 ? 1 : 10);
+  $('bPerf').onclick = togglePerf;
   $('sound').onclick = () => { const on = sfx.toggle(); $('sound').textContent = on ? 'Sound on' : 'Sound off'; $('sound').classList.toggle('on', on); };
   addEventListener('keydown', e => {
     if (e.target.tagName === 'INPUT') return;
     const k = e.key.toLowerCase();
-    if (k === 'b') release(); else if (k === 'l') triggerStrike(); else if (k === 'r') reset(); else if (k === 't') strikeTemple();
+    if (k === 'b') release(); else if (k === 'l') triggerStrike(); else if (k === 'r') reset(); else if (k === 't') strikeTemple(); else if (k === 'c') setDensity(DENS > 1 ? 1 : 10); else if (k === 'p') togglePerf();
     else if (k === 'escape' && introT >= 0) endIntro();
   });
   const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
@@ -797,25 +865,44 @@ try {
   function spawnMist(initial = false) {
     const a = rand(0, 6.283), d = rand(4, 42), x = Math.cos(a) * d, z = Math.sin(a) * d;
     const life = rand(28, 55), k = rand(0.8, 1.1);
-    mist.emit(x, heightAt(x, z) + rand(0.6, 2.6), z, wind.x * 0.12, 0, wind.z * 0.12, life, rand(16, 22), rand(24, 32), 0.30 * k, 0.33 * k, 0.40 * k, rand(0.05, 0.1));
-    if (initial) mist.life[(mist.cursor + mist.max - 1) % mist.max] = life * rand(0.3, 0.9);
+    mist.emit(x, heightAt(x, z) + rand(0.6, 2.6), z, wind.x * 0.12, 0, wind.z * 0.12, life, rand(16, 22), rand(24, 32), 0.30 * k, 0.33 * k, 0.40 * k, rand(0.05, 0.1), initial ? life * rand(0.1, 0.7) : 0);
   }
 
-  const clock = new THREE.Clock();
-  let acc = 0, mistTimer = 0, statTimer = 0;
+  const clock = { last: performance.now(), elapsed: 0, delta() { const n = performance.now(), d = (n - this.last) / 1000; this.last = n; this.elapsed += d; return d; } };
+  let acc = 0, mistTimer = 0, statTimer = 0, demoTimer = 2;
+  const perf = { frames: 0, cpu: 0, phys: 0, worstFrame: 0, last: performance.now() };
+
+  // Warm-up: compile every pipeline before the first frame, so nothing compiles mid-impact.
+  setMsg('Preparing the GPU…'); await nextFrame();
+  for (const s of particleSystems) { s.emit(0, -1000, 0, 0, 0, 0, 0.001, 0, 0, 0, 0, 0, 0); s.flush(renderer); }
+  { const warmRock = new THREE.Mesh(rockGeo(1), rockMat); warmRock.position.set(0, -50, 0); scene.add(warmRock);
+    const warmBolt = new THREE.LineSegments(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute([0, -60, 0, 1, -60, 0], 3)), boltMat); scene.add(warmBolt);
+    camera.position.set(26, 12, 30); camera.lookAt(0, 2, 0);
+    await renderer.compileAsync(scene, camera);
+    pipeline.render();
+    scene.remove(warmRock, warmBolt); warmRock.geometry.dispose(); warmBolt.geometry.dispose(); }
+
   startIntro();
+  if (DEMO) {
+    endIntro(); autoWaves = false; $('auto').checked = false; perfEl.hidden = false;
+    camera.position.set(16, 9, -16); controls.target.set(-1, 4, -33); controls.autoRotate = false; controls.update();
+  }
   $('loading').style.opacity = 0; setTimeout(() => $('loading').remove(), 1300);
 
   renderer.setAnimationLoop(() => {
-    const dt = Math.min(clock.getDelta(), 0.05);
-    const time = clock.elapsedTime;
+    const frameStart = performance.now();
+    const rawDt = clock.delta(), dt = Math.min(rawDt, 0.05);
+    const time = clock.elapsed;
+    perf.worstFrame = Math.max(perf.worstFrame, rawDt * 1000);
 
     // physics
+    const physStart = performance.now();
     acc += dt; let steps = 0;
     while (acc >= 1 / 60 && steps < 3) { world.step(); simTime += 1 / 60; acc -= 1 / 60; steps++; checkImpacts(); }
     if (steps === 3) acc = 0;
-    if (colliderDirty) { colliderTimer -= dt; if (colliderTimer <= 0) { makeTerrainCollider(); colliderDirty = false; colliderTimer = 0.3; } }
+    if (colliderDirty) { colliderTimer -= dt; if (colliderTimer <= 0) { makeTerrainCollider(); colliderDirty = false; colliderTimer = 0.05; } }
     for (const p of pieces) if (p.kind !== 'static' && !p.body.isSleeping()) syncMesh(p);
+    perf.phys += performance.now() - physStart;
     for (const list of [boulders, chunks]) {
       for (let i = list.length - 1; i >= 0; i--) {
         const b = list[i]; b.age += dt; syncMesh(b);
@@ -848,9 +935,8 @@ try {
     moon.intensity = 1.1 + flash * 9; moon.color.copy(MOON_COL).lerp(FLASH_COL, clamp(flash, 0, 1));
     hemi.intensity = 0.8 + flash * 3.5;
     sky.position.copy(camera.position);
-    sky.material.uniforms.uTime.value = time; sky.material.uniforms.uFlash.value = flash;
-    grade.uniforms.uTime.value = time; grade.uniforms.uFlash.value = flash;
-    rainMat.uniforms.uTime.value = time; rainMat.uniforms.uCam.value.copy(camera.position); rainMat.uniforms.uWind.value.copy(wind); rainMat.uniforms.uFlash.value = flash;
+    skyU.flash.value = flash; gradeU.flash.value = flash;
+    rainU.cam.value.copy(camera.position); rainU.wind.value.copy(wind); rainU.flash.value = flash;
     rainGeo.setDrawRange(0, Math.floor(RAIN_N * rainLevel) * 2);
     rain.visible = rainLevel > 0.01;
     sfx.update(rainLevel, time);
@@ -859,23 +945,22 @@ try {
     for (const b of braziers) {
       const fl = 0.78 + 0.22 * vnoise3(time * 7, b.seed, 0) + 0.08 * Math.sin(time * 31 + b.seed);
       b.light.intensity = 28 * fl * (1 - rainLevel * 0.15);
-      for (let i = 0; i < 4; i++) {
+      for (let i = 0, nf = DENS > 1 ? 10 : 4; i < nf; i++) {
         const k = rand(0.6, 1.3);
         fire.emit(b.x + rand(-0.28, 0.28), b.y, b.z + rand(-0.28, 0.28), rand(-0.2, 0.2), rand(1.2, 2.4), rand(-0.2, 0.2), rand(0.35, 0.7), rand(0.45, 0.75), 0.08, 2.3 * k, 0.8 * k, 0.18 * k, 0.5);
       }
-      if (Math.random() < dt * 9) embers.emit(b.x + rand(-0.2, 0.2), b.y + 0.3, b.z + rand(-0.2, 0.2), rand(-0.6, 0.6), rand(1.5, 3.5), rand(-0.6, 0.6), rand(1.8, 3.6), 0.09, 0.03, 5, 1.6, 0.35, 1);
+      if (Math.random() < dt * 9 * (DENS > 1 ? 4 : 1)) embers.emit(b.x + rand(-0.2, 0.2), b.y + 0.3, b.z + rand(-0.2, 0.2), rand(-0.6, 0.6), rand(1.5, 3.5), rand(-0.6, 0.6), rand(1.8, 3.6), 0.09, 0.03, 5, 1.6, 0.35, 1);
     }
-    const splashes = Math.floor(rainLevel * 70 * dt * 60 / 2);
+    const splashes = Math.floor(rainLevel * 70 * dt * 60 / 2 * (DENS > 1 ? 6 : 1));
     for (let i = 0; i < splashes; i++) {
       const a = rand(0, 6.283), d = Math.sqrt(Math.random()) * 26, x = camera.position.x + Math.cos(a) * d, z = camera.position.z + Math.sin(a) * d;
       splash.emit(x, heightAt(x, z) + 0.04, z, rand(-0.4, 0.4), rand(0.6, 1.4), rand(-0.4, 0.4), 0.22, 0.1, 0.05, 0.35, 0.4, 0.5, 0.6);
     }
     mistTimer -= dt; if (mistTimer <= 0) { spawnMist(); mistTimer = 0.9; }
     const light = 1 + flash * 1.4;
-    for (const s of particleSystems) {
-      s.update(dt, wind);
-      const u = s.mat.uniforms; u.uFogColor.value.copy(scene.fog.color); u.uFogDensity.value = scene.fog.density; if (s.lit) u.uLight.value = light;
-    }
+    simClock += dt; P_dt.value = dt; P_wind.value.copy(wind); P_fog.value = scene.fog.density;
+    for (const s of particleSystems) { if (s.lit) s.uLight.value = light; s.flush(renderer); }
+    if (DEMO && introT < 0) { demoTimer -= dt; if (demoTimer <= 0) { releaseBoulders(3, -52, -46); demoTimer = 9; } }
 
     statTimer -= dt;
     if (statTimer <= 0) {
@@ -883,10 +968,21 @@ try {
       const fallen = pieces.filter(p => p.kind !== 'static' && p.mesh.position.distanceTo(p.p0) > 0.6).length;
       $('stat').textContent = `${pieces.length} pieces · ${fallen} disturbed · ${boulders.length} boulders`;
     }
-    composer.render(dt);
+    if (PARAMS.has('nopost')) renderer.render(scene, camera); else pipeline.render();
+    perf.frames++; perf.cpu += performance.now() - frameStart;
+    const pNow = performance.now();
+    if (pNow - perf.last > 500) {
+      const span = (pNow - perf.last) / 1000, f = Math.max(perf.frames, 1);
+      if (!perfEl.hidden) {
+        const live = particleSystems.reduce((n, s) => n + s.alive(), 0), info = renderer.info.render;
+        perfEl.textContent = `FPS          ${(perf.frames / span).toFixed(0)}\nworst frame  ${perf.worstFrame.toFixed(1)} ms\nCPU / frame  ${(perf.cpu / f).toFixed(2)} ms\nphysics      ${(perf.phys / f).toFixed(2)} ms\nparticles    ${live.toLocaleString('en')}\ndraw calls   ${info.drawCalls}\ntriangles    ${info.triangles.toLocaleString('en')}\ndensity      ${DENS > 1 ? 'dense (v01)' : 'v00'}`;
+      }
+      window.__perf = { fps: perf.frames / span, worst: perf.worstFrame, cpu: perf.cpu / f, phys: perf.phys / f, particles: particleSystems.reduce((n, s) => n + s.alive(), 0) };
+      perf.frames = 0; perf.cpu = 0; perf.phys = 0; perf.worstFrame = 0; perf.last = pNow;
+    }
   });
   window.__storm = { ok: true, pieces: pieces.length, get boulders() { return boulders.length; }, get chunks() { return chunks.length; },
-    get disturbed() { return pieces.filter(p => p.kind !== 'static' && p.mesh.position.distanceTo(p.p0) > 0.6).length; }, skip: () => endIntro(), strikeTemple: () => strikeTemple(), sfx, introAt: t => { introT = t; }, release, camera, controls, dustBurst, flash: () => flash,
+    get disturbed() { return pieces.filter(p => p.kind !== 'static' && p.mesh.position.distanceTo(p.p0) > 0.6).length; }, skip: () => endIntro(), strikeTemple: () => strikeTemple(), sfx, renderer, setDensity, get perf() { return window.__perf; }, introAt: t => { introT = t; }, release, camera, controls, dustBurst, flash: () => flash,
     get bpos() { return boulders.map(b => b.mesh.position.toArray().map(v => +v.toFixed(1))).concat(['sim', +simTime.toFixed(1), 'chunks', chunks.length]); },
     get disturbedNames() { return pieces.filter(p => p.kind !== 'static' && p.mesh.position.distanceTo(p.p0) > 0.6).map(p => p.mesh.name + ':' + p.mesh.position.distanceTo(p.p0).toFixed(1)); } };
 } catch (err) {
