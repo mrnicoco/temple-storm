@@ -104,14 +104,23 @@ def box_mesh(sx, sy, sz, cell=0.45):
     return verts, faces
 
 
-def drum_mesh(r, h, seg=24, rings=3):
-    """Fluted column drum along Z. Returns verts, faces, smooth flags."""
+FLUTES = 20
+
+
+def _flute_r(r, i, seg):
+    """Radius at ring vertex i: concave flutes, arris (ridge) where i % (seg // FLUTES) == 0."""
+    per = seg // FLUTES
+    return r * (1.0 - 0.045 * math.sin(math.pi * (i % per) / per))
+
+
+def drum_mesh(r, h, seg=80, rings=3):
+    """Fluted column drum along Z (20 concave flutes). Returns verts, faces, smooth flags."""
     verts, faces, smooth = [], [], []
     for k in range(rings + 1):
         z = -h / 2 + h * k / rings
         for i in range(seg):
             a = 2 * math.pi * i / seg
-            rr = r * (0.955 if i % 2 else 1.0)
+            rr = _flute_r(r, i, seg)
             verts.append((math.cos(a) * rr, math.sin(a) * rr, z))
     for k in range(rings):
         for i in range(seg):
@@ -122,7 +131,7 @@ def drum_mesh(r, h, seg=24, rings=3):
         ring = len(verts)
         for i in range(seg):
             a = 2 * math.pi * i / seg
-            rr = r * (0.955 if i % 2 else 1.0)
+            rr = _flute_r(r, i, seg)
             verts.append((math.cos(a) * rr, math.sin(a) * rr, zc))
         for i in range(seg):
             p, q = ring + i, ring + (i + 1) % seg

@@ -55,14 +55,14 @@ def erode_piece(ob, kind, strength=1.0, target=0.07):
         else:
             q = sorted((half.x - abs(p.x), half.y - abs(p.y), half.z - abs(p.z)))
             edge, corner = q[1], q[2]
-        # rounded, crumbling edges
-        R = 0.035 * k
+        # slightly rounded, crumbling edges (tight radius: weathered granite breaks, it does not melt)
+        R = 0.015 * k
         d = R * (1 - edge / R) ** 2 if edge < R else 0.0
         crumble = noise.noise(p * 9.0 + sd) * 0.5 + 0.5
         d += (1 - _sstep(0.0, 0.06, edge)) * crumble * 0.018 * k
         # chips: discrete bites taken out along the edges
-        chip = _sstep(0.22, 0.55, noise.noise(p * 4.2 + sd * 1.3))
-        d += chip * (1 - _sstep(0.0, 0.14, edge)) * 0.07 * k
+        chip = _sstep(0.30, 0.42, noise.noise(p * 4.2 + sd * 1.3))        # steep-walled bites
+        d += chip * (1 - _sstep(0.0, 0.12, edge)) * 0.08 * k
         # broken corners on blocks
         if kind != "drum" and corner < 0.22:
             key = (p.x > 0, p.y > 0, p.z > 0)
@@ -71,7 +71,12 @@ def erode_piece(ob, kind, strength=1.0, target=0.07):
                 corner_cut[key] = max(0.0, r) * 0.22 * k
             d += corner_cut[key] * (1 - corner / 0.22) ** 1.5
         # broad hollows on faces and fine pitting
-        d += (noise.fractal(p * 1.3 + sd * 0.7, 1.0, 2.0, 3) * 0.5 + 0.5) * 0.02 * k
+        d += (noise.fractal(p * 0.9 + sd * 0.7, 1.0, 2.0, 3) * 0.5 + 0.5) * 0.035 * k
+        if kind == "drum" and not on_cap:
+            # flute arrises (ridges) crumble first
+            u = (math.atan2(p.y, p.x) / (2 * math.pi) * 20.0) % 1.0
+            arris = 1.0 - math.sin(math.pi * u)
+            d += arris ** 3 * (noise.noise(p * 3.0 + sd * 0.4) * 0.5 + 0.5) * 0.018 * k
         d += max(0.0, noise.noise(p * 16.0 + sd * 2.1) - 0.45) * 0.035 * k
         moves.append((v, v.normal.copy(), d))
     for v, n, d in moves:

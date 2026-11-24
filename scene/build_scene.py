@@ -45,6 +45,15 @@ for p in layout():
     else:
         v, f, s = drum_mesh(*p['dims']); make(p['name'], v, f, p['loc'], p['rot'], smooth=s)
 
+# ---------------- erosion (Phase 2) ----------------
+import erode, math
+erode.erode_all(sc.name)
+eroded = [o for o in sc.objects if o.type == 'MESH' and (o.name.startswith(("Drum_", "Block_")) or (o.name.startswith("Static_") and not o.name.startswith("Static_Step")))]
+for o in sc.objects: o.select_set(False)
+for o in eroded: o.select_set(True)
+bpy.context.view_layer.objects.active = eroded[0]
+bpy.ops.object.shade_smooth_by_angle(angle=math.radians(30), keep_sharp_edges=True)
+
 # ---------------- bake AO to vertex colors ----------------
 sc.render.engine = 'CYCLES'; sc.cycles.samples = 64
 sc.render.bake.target = 'VERTEX_COLORS'; sc.render.bake.use_selected_to_active = False
