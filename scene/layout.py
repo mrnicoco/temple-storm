@@ -104,14 +104,23 @@ def box_mesh(sx, sy, sz, cell=0.45):
     return verts, faces
 
 
-def drum_mesh(r, h, seg=24, rings=3):
-    """Fluted column drum along Z. Returns verts, faces, smooth flags."""
+FLUTES = 20
+
+
+def _flute_r(r, i, seg):
+    """Radius at ring vertex i: concave flutes, arris (ridge) where i % (seg // FLUTES) == 0."""
+    per = seg // FLUTES
+    return r * (1.0 - 0.045 * math.sin(math.pi * (i % per) / per))
+
+
+def drum_mesh(r, h, seg=80, rings=3):
+    """Fluted column drum along Z (20 concave flutes). Returns verts, faces, smooth flags."""
     verts, faces, smooth = [], [], []
     for k in range(rings + 1):
         z = -h / 2 + h * k / rings
         for i in range(seg):
             a = 2 * math.pi * i / seg
-            rr = r * (0.955 if i % 2 else 1.0)
+            rr = _flute_r(r, i, seg)
             verts.append((math.cos(a) * rr, math.sin(a) * rr, z))
     for k in range(rings):
         for i in range(seg):
@@ -122,7 +131,7 @@ def drum_mesh(r, h, seg=24, rings=3):
         ring = len(verts)
         for i in range(seg):
             a = 2 * math.pi * i / seg
-            rr = r * (0.955 if i % 2 else 1.0)
+            rr = _flute_r(r, i, seg)
             verts.append((math.cos(a) * rr, math.sin(a) * rr, zc))
         for i in range(seg):
             p, q = ring + i, ring + (i + 1) % seg
@@ -135,16 +144,13 @@ def layout(seed=11):
     rnd = random.Random(seed)
     P = []
 
-    def box(name, sx, sy, sz, x, y, z, rz=0.0, rx=0.0, ry=0.0):
-        P.append(dict(name=name, type='box', dims=(sx, sy, sz), loc=(x, y, z), rot=(rx, ry, rz)))
+    def box(name, sx, sy, sz, x, y, z, rz=0.0, rx=0.0, ry=0.0, props=None):
+        P.append(dict(name=name, type='box', dims=(sx, sy, sz), loc=(x, y, z), rot=(rx, ry, rz), props=props or {}))
 
     def drum(name, r, h, x, y, z, rx=0.0, ry=0.0, rz=0.0):
         P.append(dict(name=name, type='drum', dims=(r, h), loc=(x, y, z), rot=(rx, ry, rz)))
 
     # Platform (static). Step 0 extends below ground as a foundation.
-    box("Static_Step0", 21.0, 14.0, 1.4, 0, 0, -0.3)
-    box("Static_Step1", 19.8, 12.8, 0.4, 0, 0, 0.6)
-    box("Static_Step2", 18.6, 11.6, 0.4, 0, 0, 1.0)
 
     def support(x, y):
         s = height(x, y)
@@ -252,4 +258,70 @@ def layout(seed=11):
         box(f"Static_StoneBase{n}", 1.8, 1.5, 2.0, x, y, s - 1.0, rz=yaw)
         box(f"Block_Stone{n}", sx, sy, sz, x, y, s + sz / 2 + 0.003, rz=yaw)
 
+    # stone platform: slabs stay flat under plinths and the cella walls
+    protected = [(cx - 0.75, cy - 0.75, cx + 0.75, cy + 0.75) for cx, cy, _, _ in cols]
+    protected += [(-4.9, 2.8, 4.9, 3.6), (-4.9, -2.5, -4.1, 3.6), (4.1, -2.5, 4.9, 3.6)]
+    platform(box, random.Random(seed + 101), protected)
     return P
+
+def platform(box, rnd, protected):
+    """Platform made of separate stones (Phase 2): hidden foundation and cores, two rings of tread
+    blocks, and a floor of uneven paving slabs. `protected` holds (x0, y0, x1, y1) rectangles under
+    plinths and walls, where slabs stay flat and are never raised."""
+    box("Static_Found", 21.0, 14.0, 1.0, 0, 0, -0.5)
+    box("Static_CoreA", 19.8, 12.8, 0.4, 0, 0, 0.2)
+    box("Static_CoreB", 18.6, 11.6, 0.36, 0, 0, 0.58)
+    SLAB_BASE = 0.76
+
+    def ring(level, ox, oy, ix, iy, z0, h, L):
+        n = 0
+        d = (oy - iy) / 2
+        for side in (-1, 1):                                   # long rows (front = -y, back = +y)
+            yc = side * (iy / 2 + d / 2); nb = max(1, round(ox / L)); seg = ox / nb
+            for i in range(nb):
+                xc = -ox / 2 + seg * (i + 0.5)
+                dz = -rnd.uniform(0.0, 0.03)
+                box(f"Static_Tread{level}_{n:03d}", seg - 0.012, d - 0.012, h, xc, yc, z0 + h / 2 + dz,
+                    rx=rnd.uniform(-0.01, 0.01), ry=rnd.uniform(-0.01, 0.01), props={"tread_front": 1.0 if side < 0 else 0.0})
+                n += 1
+        dx = (ox - ix) / 2
+        for side in (-1, 1):                                   # short sides
+            xc = side * (ix / 2 + dx / 2); nb = max(1, round(iy / L)); seg = iy / nb
+            for i in range(nb):
+                yc = -iy / 2 + seg * (i + 0.5)
+                box(f"Static_Tread{level}_{n:03d}", dx - 0.012, seg - 0.012, h, xc, yc, z0 + h / 2 - rnd.uniform(0.0, 0.03),
+                    rx=rnd.uniform(-0.01, 0.01), ry=rnd.uniform(-0.01, 0.01))
+                n += 1
+
+    ring("A", 21.0, 14.0, 19.8, 12.8, 0.0, 0.4, 1.2)
+    ring("B", 19.8, 12.8, 18.6, 11.6, 0.4, 0.4, 1.2)
+
+    def hit(x0, y0, x1, y1):
+        return any(x0 < px1 and x1 > px0 and y0 < py1 and y1 > py0 for px0, py0, px1, py1 in protected)
+
+    W, D, rows = 18.6, 11.6, 12
+    rd = D / rows; n = 0
+    for r in range(rows):
+        y0 = -D / 2 + r * rd; x = -W / 2
+        while x < W / 2 - 1e-6:
+            L = rnd.uniform(0.85, 1.45)
+            if W / 2 - (x + L) < 0.6: L = W / 2 - x               # no sliver at the row end
+            x0, x1, yc = x, x + L, y0 + rd / 2
+            x = x1
+            safe = hit(x0, y0, x1, y0 + rd)
+            if not safe and rnd.random() < 0.06: continue          # missing slab
+            g = rnd.uniform(0.01, 0.03)
+            if safe:
+                dz, rx, ry = -rnd.uniform(0.0, 0.01), 0.0, 0.0
+            else:
+                dz, rx, ry = rnd.uniform(-0.05, 0.008), rnd.uniform(-0.025, 0.025), rnd.uniform(-0.025, 0.025)
+            h = 1.2 - SLAB_BASE
+            if not safe and rnd.random() < 0.10:                   # cracked in two along its length
+                f = rnd.uniform(0.35, 0.65); xm = x0 + (x1 - x0) * f
+                for k, (a, b) in enumerate(((x0, xm), (xm, x1))):
+                    box(f"Static_Slab{n:03d}{'ab'[k]}", b - a - g - 0.008, rd - g, h, (a + b) / 2, yc,
+                        SLAB_BASE + h / 2 + dz + rnd.uniform(-0.015, 0.005), rx=rx + rnd.uniform(-0.01, 0.01), ry=ry + rnd.uniform(-0.01, 0.01))
+            else:
+                box(f"Static_Slab{n:03d}", L - g, rd - g, h, (x0 + x1) / 2, yc, SLAB_BASE + h / 2 + dz, rx=rx, ry=ry)
+            n += 1
+

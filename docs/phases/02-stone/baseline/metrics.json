@@ -1,0 +1,5 @@
+{
+  "version": "v01-webgpu",
+  "stone_shot": {"camera": [-6.4, 2.2, 9.8], "target": [-5.4, 3.0, 4.6]},
+  "idle_fps": 119.9, "p95_ms": 9.2, "max_ms": 16.3
+}

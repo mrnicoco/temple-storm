@@ -48,17 +48,22 @@ These rules connect Blender and the viewer. Any phase that changes one of them m
 
 | Prefix | Meaning in the viewer |
 |---|---|
-| `Terrain` | Deformable ground; trimesh collider rebuilt after craters |
-| `Static_` | Fixed rigid body, box collider from the local bounding box |
+| `Terrain` | Deformable ground; heightfield collider rebuilt after craters (since Phase 1) |
+| `Static_` | Fixed rigid body, box collider from the local bounding box; drawn as one merged mesh (since Phase 2) |
+| `Static_Found`, `Static_Core*` | Hidden platform structure (not eroded) |
+| `Static_Tread<A/B>_<NNN>`, `Static_Slab<NNN>[a/b]` | Platform tread blocks and paving slabs; property `tread_front` marks worn front treads |
+| `Boulder_<A–H>` | Limestone boulder templates (unit radius), parked outside the play area; removed from the scene and spawned as copies |
 | `Drum_` | Dynamic cylinder (axis = local Y after export) |
 | `Block_` | Dynamic box |
 | `Block_Cap<NN>` / `Drum_C<NN>_<k>` | Capital and drums of column `NN`; used by temple strikes |
 
 Every object's origin is the center of its geometry; scale is applied in the mesh (object scale 1).
 
-**GLB export** (Blender 5.3 option names): `export_format='GLB'`, `use_selection=True`, `use_active_scene=True`, `export_materials='NONE'`, `export_normals=True`, `export_yup=True`, `export_apply=True`, `export_vertex_color='ACTIVE'`, `export_active_vertex_color_when_no_material=True`. Before exporting, deselect objects in every scene: selection is per view layer, and objects selected in other scenes are otherwise included.
+**GLB export** (Blender 5.3 option names; since Phase 2 add `export_draco_mesh_compression_enable=True`, level 6, position/normal/colour quantization 16/10/10): `export_format='GLB'`, `use_selection=True`, `use_active_scene=True`, `export_materials='NONE'`, `export_normals=True`, `export_yup=True`, `export_apply=True`, `export_vertex_color='ACTIVE'`, `export_active_vertex_color_when_no_material=True`. Before exporting, deselect objects in every scene: selection is per view layer, and objects selected in other scenes are otherwise included.
 
-**Vertex colors.** `COLOR_0`, exported as normalized unsigned short RGBA. At v00: terrain = base color × AO, ruin pieces = AO in all channels, with AO floored at 0.15. Phase 2 proposes repurposing channels (R = AO, G = edge/curvature, B = cavity); see that phase.
+**Vertex colors.** `COLOR_0`, exported as normalized unsigned short RGBA. Terrain = base color × AO, ruin pieces = AO in all channels, with AO floored at 0.15; boulders multiply in their carved depth (attribute `Cav`, removed after baking). Edge wear is computed in the shader from each stone's shape, so the channels were not repurposed.
+
+**Textures** (embedded by `tools/embed_glb.py`, placeholders `__TEX_*__`): `granite_color.jpg`, `granite_rh.jpg` (R roughness, G height), `weather.jpg` (R patina, G lichen, B pits/spots), `limestone_color.jpg`, `limestone_rh.jpg`. Colour textures must be saved with the Standard view transform.
 
 **Versions.** Folder on disk `~/blender_bake_demo/temple_storm/vNN_name/` holds `temple_vNN_name.blend`, the GLB, the standalone HTML and any baked textures. The matching Git state is tagged `vNN-name`. A validated version is never modified afterwards.
 

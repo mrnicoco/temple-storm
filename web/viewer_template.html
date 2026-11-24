@@ -75,7 +75,8 @@ body.free #hint{opacity:1}
     <button class="b" id="bStrike">Lightning<kbd>L</kbd></button>
     <button class="b" id="bReset">Reset ruins<kbd>R</kbd></button>
     <button class="b" id="bTemple" style="grid-column:1/-1">Strike the temple<kbd>T</kbd></button>
-    <button class="b" id="bDensity">Dense particles<kbd>C</kbd></button>
+    <button class="b" id="bStone">Granite (v02)<kbd>C</kbd></button>
+    <button class="b" id="bDensity">Dense particles<kbd>D</kbd></button>
     <button class="b" id="bPerf">Stats<kbd>P</kbd></button>
     <button class="b" id="bReplay" style="grid-column:1/-1">Replay flythrough</button>
   </div>
@@ -95,17 +96,21 @@ import * as THREE from 'three/webgpu';
 import { Fn, If, uniform, float, int, vec2, vec3, vec4, ivec2, uv, time, attribute, storage, instancedArray, instanceIndex,
   positionLocal, positionView, normalize, mix, smoothstep, saturate, exp, pow, dot, floor, oneMinus, select, sin, fract,
   textureLoad, pass, renderOutput, convertToTexture, screenUV, mx_fractal_noise_float, cameraViewMatrix, varying,
+  texture, triplanarTextures, bumpMap, vertexColor, normalLocal, abs, length, mx_noise_float, normalView,
   clamp as tclamp, max as tmax, min as tmin } from 'three/tsl';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { softParticles } from 'three/addons/tsl/utils/SoftParticles.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+import { mergeVertices, mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import * as RAPIER_NS from 'rapier';
 const RAPIER = RAPIER_NS.default ?? RAPIER_NS;
 const PARAMS = new URLSearchParams(location.search);
 const DEMO = PARAMS.has('demo');
+const DEMO_MODE = PARAMS.get('demo') || 'stone';            // ?demo (stone close-up) or ?demo=impact
 
-const DATA = { glb: '__GLB__' };
+const DATA = { glb: '__GLB__', granite: '__TEX_GRANITE__', graniteRH: '__TEX_GRANITE_RH__', weather: '__TEX_WEATHER__', lime: '__TEX_LIME__', limeRH: '__TEX_LIME_RH__' };
 const T_SIZE = 130, T_N = 161, T_HALF = T_SIZE / 2, T_STEP = T_SIZE / (T_N - 1);
 const $ = id => document.getElementById(id);
 const setMsg = t => { $('loadmsg').textContent = t; };
@@ -406,9 +411,109 @@ try {
     const n = fbm2(u, v, 6, 5), s = hash2((u * 512) | 0, (v * 512) | 0) > 0.965 ? 0.7 : 1, k = (0.7 + 0.42 * n) * s;
     return [k, k, k];
   });
-  const stoneMat = new THREE.MeshStandardMaterial({ map: stoneMap, bumpMap: stoneBump, bumpScale: 2.5, roughness: 0.82, vertexColors: true, color: '#c9bfae' });
-  const staticMat = stoneMat.clone(); staticMat.color.set('#b4aa98');
-  const rockMat = new THREE.MeshStandardMaterial({ map: stoneMap, bumpMap: stoneBump, bumpScale: 3, roughness: 0.9, color: '#a39a8f', flatShading: true });
+  // v01 stone materials, kept for the before/after comparison (C)
+  const oldStoneMat = new THREE.MeshStandardMaterial({ map: stoneMap, bumpMap: stoneBump, bumpScale: 2.5, roughness: 0.82, vertexColors: true, color: '#c9bfae' });
+  const oldStaticMat = oldStoneMat.clone(); oldStaticMat.color.set('#b4aa98');
+  const oldRockMat = new THREE.MeshStandardMaterial({ map: stoneMap, bumpMap: stoneBump, bumpScale: 3, roughness: 0.9, color: '#a39a8f', flatShading: true });
+
+  // ---------------- granite (Phase 2): seamless set baked in Blender, projected triplanar in object space ----------------
+  setMsg('Loading the granite…'); await nextFrame();
+  const texLoader = new THREE.TextureLoader();
+  const loadTex = (b64, file, srgb) => new Promise((res, rej) => texLoader.load(
+    b64.length > 64 ? 'data:image/jpeg;base64,' + b64 : (PARAMS.get('tex') || '../build/') + file,
+    t => { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 8; t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace; res(t); }, undefined, rej));
+  const [graniteTex, graniteRHTex, weatherTex, limeTex, limeRHTex] = await Promise.all([loadTex(DATA.granite, 'granite_color.jpg', true), loadTex(DATA.graniteRH, 'granite_rh.jpg', false), loadTex(DATA.weather, 'weather.jpg', false), loadTex(DATA.lime, 'limestone_color.jpg', true), loadTex(DATA.limeRH, 'limestone_rh.jpg', false)]);
+  const GRANITE_TILE = 0.45;                      // metres per texture tile
+  // Bump from any height expression (textures or procedural), using screen-space slopes.
+  // Same construction as three's BumpMapNode (Mikkelsen, normalized surface derivatives).
+  const bumpFrom = (H, scale) => Fn(() => {
+    const dHx = H.dFdx().mul(scale), dHy = H.dFdy().mul(scale);
+    const sx = positionView.dFdx().normalize(), sy = positionView.dFdy().normalize();
+    const n = normalView;
+    const r1 = sy.cross(n), r2 = n.cross(sx);
+    const det = sx.dot(r1);
+    const grad = det.sign().mul(dHx.mul(r1).add(dHy.mul(r2)));
+    return det.abs().mul(n).sub(grad).normalize();
+  })();
+  function graniteMaterial({ tint = [1, 1, 1], rock = false, tile = GRANITE_TILE } = {}) {
+    const m = new THREE.MeshStandardNodeMaterial({ flatShading: rock });
+    const s = float(1 / tile);
+    // each stone's own space, stored per vertex so it survives merging the static stones into one mesh
+    const P = rock ? positionLocal : attribute('aLocal', 'vec3'), Nl = rock ? normalLocal : attribute('aLocalN', 'vec3');
+    const col = triplanarTextures(texture(graniteTex), null, null, s, P, Nl).xyz;
+    const rhS = triplanarTextures(texture(graniteRHTex), null, null, s, P, Nl);
+    const rough = rhS.x, height = rhS.y;
+    let base = mix(vec3(0.33, 0.325, 0.32), col, 0.7).mul(vec3(...tint));   // calmer contrast at viewing distance
+    if (rock) {
+      m.colorNode = base; m.roughnessNode = rough.mul(0.2).add(0.75); m.metalnessNode = float(0);
+      m.normalNode = bumpMap(height, 1.6);
+      return m;
+    }
+    // Exact distance to the nearest edge, from each piece's own box or cylinder shape (attributes set at load).
+    const p = P, half = attribute('aHalf', 'vec3'), shape = attribute('aShape', 'float');
+    const q = half.sub(abs(p));
+    const boxEdge = q.x.add(q.y).add(q.z).sub(tmin(q.x, tmin(q.y, q.z))).sub(tmax(q.x, tmax(q.y, q.z)));
+    const cylEdge = select(abs(Nl.y).greaterThan(0.5), half.x.sub(length(p.xz)), half.y.sub(abs(p.y)));
+    const edgeDist = mix(boxEdge, cylEdge, shape);
+    const wear = oneMinus(smoothstep(0.0, mix(0.02, 0.085, height), edgeDist));
+    const ao = vertexColor().x;                                               // baked in Blender
+    const grime = oneMinus(smoothstep(0.25, 0.85, ao));
+    const vertical = oneMinus(abs(Nl.y));
+    const up = smoothstep(-0.2, 0.8, Nl.y);
+    // relief: crystal grain + the same texture 7x larger (pitting, erosion hollows) + scattered pits
+    const coarse = triplanarTextures(texture(graniteRHTex), null, null, s.mul(0.14), P, Nl).y;
+    // weathering patterns baked in Blender (R patina, G lichen, B pits and spots), 2 m tile, object space
+    const wtr = triplanarTextures(texture(weatherTex), null, null, float(0.5), P, Nl);
+    const pits = smoothstep(0.62, 0.9, wtr.z);
+    const relief = height.mul(0.55).add(coarse.mul(1.3)).sub(pits.mul(0.9));
+    // weathering: warm patina, lichen, orange crustose spots, runoff streaks
+    const patina = wtr.x;
+    const lichen = smoothstep(0.7, 0.8, wtr.y.add(up.mul(0.1)).add(grime.mul(0.05)));            // small, ragged colonies
+    const crust = smoothstep(0.9, 0.96, wtr.z).mul(up);
+    const runoff = smoothstep(0.25, 0.8, mx_noise_float(vec3(p.x.mul(3.0), p.y.mul(0.18), p.z.mul(3.0))).mul(0.5).add(0.5))
+      .mul(vertical).mul(smoothstep(-0.2, 0.9, p.y.div(half.y.add(0.001))));
+    base = base.mul(attribute('aTint', 'vec3'));
+    base = base.mul(mix(vec3(0.86, 0.85, 0.82), vec3(1.07, 1.0, 0.88), patina));
+    base = mix(base, base.mul(1.18).add(0.02), wear.mul(0.7));
+    base = mix(base, base.mul(vec3(0.6, 0.57, 0.5)), grime.mul(0.75));
+    base = base.mul(oneMinus(runoff.mul(0.45)));
+    base = mix(base, vec3(0.36, 0.38, 0.3), lichen.mul(0.6));                                 // pale grey-green, lighter than the stone
+    base = mix(base, vec3(0.42, 0.27, 0.08), crust.mul(0.6));
+    m.colorNode = base.mul(ao);
+    m.roughnessNode = tclamp(float(0.8).add(rough.mul(0.12)).add(grime.mul(0.06)).add(lichen.mul(0.05)).sub(wear.mul(0.04)), 0.7, 0.98);
+    m.metalnessNode = float(0);
+    m.normalNode = bumpFrom(relief, 1.2);
+    return m;
+  }
+  const stoneMat = graniteMaterial();
+  const staticMat = graniteMaterial({ tint: [0.9, 0.9, 0.88] });
+  // ---------------- limestone boulders (Phase 2): their own Blender-baked set, rounded water-worn shapes ----------------
+  function limestoneMaterial({ fresh = false } = {}) {
+    const m = new THREE.MeshStandardNodeMaterial({ flatShading: fresh });
+    const s = float(1 / 1.2);
+    const col = triplanarTextures(texture(limeTex), null, null, s).xyz;
+    const rhS = triplanarTextures(texture(limeRHTex), null, null, s);
+    let base = col;
+    if (fresh) {
+      base = base.mul(1.12).add(0.02);                                             // freshly broken limestone is paler
+    } else {
+      const wtr = triplanarTextures(texture(weatherTex), null, null, float(0.6));
+      base = base.mul(mix(vec3(0.78, 0.76, 0.72), vec3(1.0, 0.98, 0.94), wtr.x));  // darker weathered rind, patchy
+      base = mix(base, vec3(0.5, 0.5, 0.38), smoothstep(0.72, 0.8, wtr.y).mul(0.55));   // pale lichen
+      base = mix(base, vec3(0.12, 0.11, 0.1), smoothstep(0.9, 0.96, wtr.z).mul(0.5));    // dark lichen dots
+    }
+    if (!fresh) base = base.mul(vertexColor().x);                                   // baked AO with carved pits, grooves, cracks
+    m.colorNode = base;
+    m.roughnessNode = fresh ? tclamp(rhS.x, 0.6, 0.98) : tclamp(rhS.x.add(0.05), 0.88, 1.0);
+    m.metalnessNode = float(0);
+    if (fresh) m.normalNode = bumpMap(rhS.y, 1.4);
+    else {                                                                            // fine grain + coarser relief
+      const coarse = triplanarTextures(texture(limeRHTex), null, null, s.mul(0.3)).y;
+      m.normalNode = bumpFrom(rhS.y.mul(0.7).add(coarse.mul(1.2)), 1.8);
+    }
+    return m;
+  }
+  const rockMat = limestoneMaterial(), chunkMat = limestoneMaterial({ fresh: true });
   const terrainMat = new THREE.MeshStandardMaterial({ map: groundMap, bumpMap: groundMap, bumpScale: 1.5, roughness: 0.78, vertexColors: true, color: '#ffffff' });
   const soft = spriteTex(1), softer = spriteTex(0.55, 0.2);
 
@@ -422,11 +527,17 @@ try {
   } else {
     glbBuffer = await (await fetch(PARAMS.get('glb') || '../build/storm_ruins.glb')).arrayBuffer();
   }
-  const gltf = await new GLTFLoader().parseAsync(glbBuffer, '');
+  // The scene geometry is Draco-compressed at export (21 MB -> 5 MB); decoder from the same CDN as three.js.
+  const draco = new DRACOLoader().setDecoderPath('https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/libs/draco/gltf/');
+  const gltf = await new GLTFLoader().setDRACOLoader(draco).parseAsync(glbBuffer, '');
   gltf.scene.updateMatrixWorld(true);
   const meshes = []; gltf.scene.traverse(o => { if (o.isMesh) meshes.push(o); });
-  let terrain = null; const pieces = [];
+  let terrain = null; const pieces = [], boulderTemplates = [];
   for (const m of meshes) {
+    if (m.name.startsWith('Boulder_')) {             // limestone boulder library (Blender): templates, not scene pieces
+      if (!m.geometry.attributes.normal) m.geometry.computeVertexNormals();
+      boulderTemplates.push(m.geometry); m.removeFromParent(); continue;
+    }
     scene.attach(m);
     const g = m.geometry;
     if (!g.attributes.normal) g.computeVertexNormals();
@@ -435,6 +546,14 @@ try {
     if (m.name.startsWith('Terrain')) { terrain = m; continue; }
     const kind = m.name.startsWith('Drum') ? 'drum' : m.name.startsWith('Block') ? 'block' : 'static';
     g.computeBoundingBox(); boxUV(g, 0.42);
+    {
+      const sz = new THREE.Vector3(); g.boundingBox.getSize(sz); const n = g.attributes.position.count;
+      const half = new Float32Array(n * 3), shp = new Float32Array(n).fill(kind === 'drum' ? 1 : 0), tint = new Float32Array(n * 3);
+      const tk = 0.92 + Math.random() * 0.16, tw = (Math.random() - 0.5) * 0.04;
+      for (let i = 0; i < n; i++) { half.set([sz.x / 2, sz.y / 2, sz.z / 2], i * 3); tint.set([tk + tw, tk, tk - tw], i * 3); }
+      g.setAttribute('aLocal', g.attributes.position.clone()); g.setAttribute('aLocalN', g.attributes.normal.clone());
+      g.setAttribute('aHalf', new THREE.BufferAttribute(half, 3)); g.setAttribute('aShape', new THREE.BufferAttribute(shp, 1)); g.setAttribute('aTint', new THREE.BufferAttribute(tint, 3));
+    }
     m.material = kind === 'static' ? staticMat : stoneMat;
     pieces.push({ mesh: m, kind, p0: m.position.clone(), q0: m.quaternion.clone(), bb: g.boundingBox.clone() });
   }
@@ -451,6 +570,9 @@ try {
     }
   }
   rebuildGrid();
+  { // compression must keep the full height grid: every cell filled exactly once
+    const seen = new Set(vgi); window.__terrainCheck = { verts: tpos.count, cells: seen.size, expected: T_N * T_N };
+    if (seen.size !== T_N * T_N) console.warn('Terrain grid incomplete after loading', window.__terrainCheck); }
   let tIndex = tg.index ? new Uint32Array(tg.index.array) : Uint32Array.from({ length: tpos.count }, (_, i) => i);
 
   // ---------------- particles ----------------
@@ -551,21 +673,46 @@ try {
   }
   function syncMesh(o) { const t = o.body.translation(), r = o.body.rotation(); o.mesh.position.set(t.x, t.y, t.z); o.mesh.quaternion.set(r.x, r.y, r.z, r.w); }
 
-  function rockGeo(r) {
-    const g = new THREE.IcosahedronGeometry(r, 2), p = g.attributes.position, v = new THREE.Vector3(), s = rand(0, 50);
+  // Boulders: lumpy, water-worn limestone with a few softly flattened faces (smooth shading).
+  // Fragments (angular = true): coarse shape, strong irregularity and sharp planar breaks (flat facets).
+  function rockGeo(r, angular = false) {
+    if (!angular && boulderTemplates.length) {        // a weathered boulder from the Blender library, scaled and turned
+      const g = boulderTemplates[Math.random() * boulderTemplates.length | 0].clone();
+      g.scale(r, r, r); g.rotateY(rand(0, 6.283)); g.rotateX(rand(-0.3, 0.3));
+      boxUV(g, 0.55); return g;
+    }
+    let g = new THREE.IcosahedronGeometry(r, angular ? 1 : 3);
+    g.deleteAttribute('normal'); g.deleteAttribute('uv');
+    if (!angular) g = mergeVertices(g);
+    const p = g.attributes.position, v = new THREE.Vector3(), w = new THREE.Vector3(), s = rand(0, 50);
+    const ax = angular ? [rand(0.7, 1.2), rand(0.55, 1.0), rand(0.7, 1.2)] : [rand(0.88, 1.12), rand(0.7, 0.9), rand(0.82, 1.08)];
+    const amp1 = angular ? 0.45 : 0.32, amp2 = angular ? 0.15 : 0.12;
+    const planes = [];
+    for (let i = 0, n = angular ? 2 : 2 + (Math.random() * 2 | 0); i < n; i++)
+      planes.push({ d: new THREE.Vector3(rand(-1, 1), rand(-1, 1), rand(-1, 1)).normalize(), o: r * (angular ? rand(0.35, 0.65) : rand(0.62, 0.85)) });
     for (let i = 0; i < p.count; i++) {
       v.fromBufferAttribute(p, i).normalize();
-      const k = 1 + 0.24 * (vnoise3(v.x * 1.8 + s, v.y * 1.8, v.z * 1.8) - 0.5) + 0.12 * (vnoise3(v.x * 4.5 + s, v.y * 4.5, v.z * 4.5) - 0.5);
-      p.setXYZ(i, v.x * r * k, v.y * r * k * 0.93, v.z * r * k);
+      const k = 1 + amp1 * (vnoise3(v.x * 1.4 + s, v.y * 1.4, v.z * 1.4) - 0.5) + amp2 * (vnoise3(v.x * 3.5 + s, v.y * 3.5, v.z * 3.5) - 0.5);
+      w.set(v.x * r * k * ax[0], v.y * r * k * ax[1], v.z * r * k * ax[2]);
+      for (const pl of planes) { const h = w.dot(pl.d) - pl.o; if (h > 0) w.addScaledVector(pl.d, -h * (angular ? 1.0 : 0.85)); }
+      p.setXYZ(i, w.x, w.y, w.z);
     }
-    g.computeVertexNormals(); boxUV(g, 0.55); return g;
+    g.computeVertexNormals(); boxUV(g, 0.55);
+    g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(p.count * 3).fill(1), 3));
+    return g;
   }
+  // Convex hull from at most ~600 points (library boulders have ~2,500 vertices).
+  const hullPoints = g => {
+    const a = g.attributes.position.array, n = a.length / 3, step = n > 900 ? Math.ceil(n / 600) : 1;
+    if (step === 1) return new Float32Array(a);
+    const o = []; for (let i = 0; i < n; i += step) o.push(a[i * 3], a[i * 3 + 1], a[i * 3 + 2]); return new Float32Array(o);
+  };
   function spawnRock(x, y, z, r, vel, small = false) {
-    const geo = rockGeo(r), mesh = new THREE.Mesh(geo, rockMat); mesh.castShadow = mesh.receiveShadow = true; scene.add(mesh);
+    const geo = rockGeo(r, small), mesh = new THREE.Mesh(geo, (typeof graniteOn === 'undefined' || graniteOn) ? (small ? chunkMat : rockMat) : oldRockMat); mesh.castShadow = mesh.receiveShadow = true; scene.add(mesh);
     const d = RAPIER.RigidBodyDesc.dynamic().setTranslation(x, y, z).setLinvel(vel.x, vel.y, vel.z)
       .setAngvel({ x: rand(-2, 2), y: rand(-1, 1), z: rand(-2, 2) }).setCcdEnabled(true).setAngularDamping(0.02).setLinearDamping(0.0);
     const body = world.createRigidBody(d);
-    const cd = (RAPIER.ColliderDesc.convexHull(new Float32Array(geo.attributes.position.array)) || RAPIER.ColliderDesc.ball(r))
+    const cd = (RAPIER.ColliderDesc.convexHull(hullPoints(geo)) || RAPIER.ColliderDesc.ball(r))
       .setDensity(2.7).setFriction(0.9).setRestitution(0.18);
     world.createCollider(cd, body);
     const b = { mesh, body, r, small, age: 0, prevV: new THREE.Vector3(vel.x, vel.y, vel.z), lastImpact: -1 };
@@ -834,19 +981,31 @@ try {
   $('bTemple').onclick = () => strikeTemple();
   const cmpEl = $('cmp'); let cmpTimer = 0;
   function setDensity(d) {
-    DENS = d; $('bDensity').textContent = ''; $('bDensity').append(d > 1 ? 'Dense particles' : 'v00 particles', Object.assign(document.createElement('kbd'), { textContent: 'C' }));
+    DENS = d; $('bDensity').textContent = ''; $('bDensity').append(d > 1 ? 'Dense particles' : 'v00 particles', Object.assign(document.createElement('kbd'), { textContent: 'D' }));
     cmpEl.textContent = d > 1 ? 'After: dense GPU particles (v01)' : 'Before: v00 particle density'; cmpEl.classList.add('show');
     clearTimeout(cmpTimer); cmpTimer = setTimeout(() => cmpEl.classList.remove('show'), 1800);
   }
   const perfEl = $('perf');
   const togglePerf = () => { perfEl.hidden = !perfEl.hidden; };
   $('bDensity').onclick = () => setDensity(DENS > 1 ? 1 : 10);
+  const staticMergedRef = { mesh: null };
+  let graniteOn = true;
+  function setGranite(on) {
+    graniteOn = on;
+    for (const p of pieces) p.mesh.material = p.kind === 'static' ? (on ? staticMat : oldStaticMat) : (on ? stoneMat : oldStoneMat);
+    if (typeof staticMergedRef !== 'undefined' && staticMergedRef.mesh) staticMergedRef.mesh.material = on ? staticMat : oldStaticMat;
+    for (const b of boulders.concat(chunks)) b.mesh.material = on ? (b.small ? chunkMat : rockMat) : oldRockMat;
+    $('bStone').textContent = ''; $('bStone').append(on ? 'Granite (v02)' : 'Old stone (v01)', Object.assign(document.createElement('kbd'), { textContent: 'C' }));
+    cmpEl.textContent = on ? 'After: granite (v02)' : 'Before: v01 stone'; cmpEl.classList.add('show');
+    clearTimeout(cmpTimer); cmpTimer = setTimeout(() => cmpEl.classList.remove('show'), 1800);
+  }
+  $('bStone').onclick = () => setGranite(!graniteOn);
   $('bPerf').onclick = togglePerf;
   $('sound').onclick = () => { const on = sfx.toggle(); $('sound').textContent = on ? 'Sound on' : 'Sound off'; $('sound').classList.toggle('on', on); };
   addEventListener('keydown', e => {
     if (e.target.tagName === 'INPUT') return;
     const k = e.key.toLowerCase();
-    if (k === 'b') release(); else if (k === 'l') triggerStrike(); else if (k === 'r') reset(); else if (k === 't') strikeTemple(); else if (k === 'c') setDensity(DENS > 1 ? 1 : 10); else if (k === 'p') togglePerf();
+    if (k === 'b') release(); else if (k === 'l') triggerStrike(); else if (k === 'r') reset(); else if (k === 't') strikeTemple(); else if (k === 'c') setGranite(!graniteOn); else if (k === 'd') setDensity(DENS > 1 ? 1 : 10); else if (k === 'p') togglePerf();
     else if (k === 'escape' && introT >= 0) endIntro();
   });
   const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
@@ -860,6 +1019,12 @@ try {
   // ---------------- build & run ----------------
   setMsg('Settling the ruins…'); await nextFrame();
   buildWorld();
+  // Static stones never move: draw them as one merged mesh (one draw call instead of ~300); colliders stay per stone.
+  const staticPieces = pieces.filter(p => p.kind === 'static');
+  const staticMerged = new THREE.Mesh(mergeGeometries(staticPieces.map(p => { p.mesh.updateMatrixWorld(true); return p.mesh.geometry.clone().applyMatrix4(p.mesh.matrixWorld); })), staticMat);
+  staticMerged.castShadow = staticMerged.receiveShadow = true; scene.add(staticMerged);
+  for (const p of staticPieces) p.mesh.visible = false;
+  staticMergedRef.mesh = staticMerged;
   mist.max; // initial mist
   for (let i = 0; i < 45; i++) spawnMist(true);
   function spawnMist(initial = false) {
@@ -875,17 +1040,24 @@ try {
   // Warm-up: compile every pipeline before the first frame, so nothing compiles mid-impact.
   setMsg('Preparing the GPU…'); await nextFrame();
   for (const s of particleSystems) { s.emit(0, -1000, 0, 0, 0, 0, 0.001, 0, 0, 0, 0, 0, 0); s.flush(renderer); }
-  { const warmRock = new THREE.Mesh(rockGeo(1), rockMat); warmRock.position.set(0, -50, 0); scene.add(warmRock);
+  { const warmRock = new THREE.Mesh(rockGeo(1), rockMat); warmRock.position.set(0, 0.1, 0); warmRock.scale.setScalar(0.25); scene.add(warmRock);   /* hidden inside the foundation, within the shadow camera */
+    const warmChunk = new THREE.Mesh(rockGeo(1, true), chunkMat); warmChunk.position.set(1, 0.1, 0); warmChunk.scale.setScalar(0.25); scene.add(warmChunk);
     const warmBolt = new THREE.LineSegments(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute([0, -60, 0, 1, -60, 0], 3)), boltMat); scene.add(warmBolt);
     camera.position.set(26, 12, 30); camera.lookAt(0, 2, 0);
     await renderer.compileAsync(scene, camera);
     pipeline.render();
-    scene.remove(warmRock, warmBolt); warmRock.geometry.dispose(); warmBolt.geometry.dispose(); }
+    setGranite(false); await renderer.compileAsync(scene, camera); pipeline.render(); setGranite(true);
+    cmpEl.classList.remove('show');
+    scene.remove(warmRock, warmChunk, warmBolt); warmRock.geometry.dispose(); warmChunk.geometry.dispose(); warmBolt.geometry.dispose(); }
 
   startIntro();
+  let demoDrift = false;
   if (DEMO) {
-    endIntro(); autoWaves = false; $('auto').checked = false; perfEl.hidden = false;
-    camera.position.set(16, 9, -16); controls.target.set(-1, 4, -33); controls.autoRotate = false; controls.update();
+    endIntro(); autoWaves = false; $('auto').checked = false; perfEl.hidden = false; controls.autoRotate = false;
+    if (DEMO_MODE === 'impact') { camera.position.set(16, 9, -16); controls.target.set(-1, 4, -33); }
+    else { camera.position.set(-6.4, 2.2, 9.8); controls.target.set(-5.4, 3.0, 4.6); demoDrift = true; }
+    controls.update();
+    renderer.domElement.addEventListener('pointerdown', () => { demoDrift = false; }, { once: true });
   }
   $('loading').style.opacity = 0; setTimeout(() => $('loading').remove(), 1300);
 
@@ -960,7 +1132,8 @@ try {
     const light = 1 + flash * 1.4;
     simClock += dt; P_dt.value = dt; P_wind.value.copy(wind); P_fog.value = scene.fog.density;
     for (const s of particleSystems) { if (s.lit) s.uLight.value = light; s.flush(renderer); }
-    if (DEMO && introT < 0) { demoTimer -= dt; if (demoTimer <= 0) { releaseBoulders(3, -52, -46); demoTimer = 9; } }
+    if (DEMO && introT < 0 && DEMO_MODE === 'impact') { demoTimer -= dt; if (demoTimer <= 0) { releaseBoulders(3, -52, -46); demoTimer = 9; } }
+    if (demoDrift) { const s = Math.sin(time * 0.22); camera.position.set(-6.4 + s * 1.1, 2.2 + s * 0.15, 9.8 - s * 0.4); controls.target.set(-5.4, 3.0, 4.6); camera.lookAt(controls.target); }
 
     statTimer -= dt;
     if (statTimer <= 0) {
@@ -982,7 +1155,7 @@ try {
     }
   });
   window.__storm = { ok: true, pieces: pieces.length, get boulders() { return boulders.length; }, get chunks() { return chunks.length; },
-    get disturbed() { return pieces.filter(p => p.kind !== 'static' && p.mesh.position.distanceTo(p.p0) > 0.6).length; }, skip: () => endIntro(), strikeTemple: () => strikeTemple(), sfx, renderer, setDensity, get perf() { return window.__perf; }, introAt: t => { introT = t; }, release, camera, controls, dustBurst, flash: () => flash,
+    get disturbed() { return pieces.filter(p => p.kind !== 'static' && p.mesh.position.distanceTo(p.p0) > 0.6).length; }, skip: () => endIntro(), strikeTemple: () => strikeTemple(), sfx, renderer, setDensity, setGranite, get demoDrift() { return demoDrift; }, set demoDrift(v) { demoDrift = v; }, get perf() { return window.__perf; }, introAt: t => { introT = t; }, release, camera, controls, dustBurst, flash: () => flash,
     get bpos() { return boulders.map(b => b.mesh.position.toArray().map(v => +v.toFixed(1))).concat(['sim', +simTime.toFixed(1), 'chunks', chunks.length]); },
     get disturbedNames() { return pieces.filter(p => p.kind !== 'static' && p.mesh.position.distanceTo(p.p0) > 0.6).map(p => p.mesh.name + ':' + p.mesh.position.distanceTo(p.p0).toFixed(1)); } };
 } catch (err) {

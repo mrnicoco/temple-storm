@@ -6,10 +6,10 @@ Short, living status of the project. Update it every time a phase starts or clos
 
 | | |
 |---|---|
-| Latest validated version | `v01-webgpu` (tag), folder `~/blender_bake_demo/temple_storm/v01_webgpu/` |
+| Latest validated version | `v02-stone` (tag), folder `~/blender_bake_demo/temple_storm/v02_stone/` |
 | Phase in progress | None |
-| Next phase | Phase 2 — Stone materials (`v02-stone`) |
-| Open decisions for the next phase | Bake strategy: tileable texture set + per-vertex wear (A, recommended) or unique per-object bakes (B); granite color variety (grey, pink, mixed) |
+| Next phase | Phase 3 — Ground (`v03-ground`) |
+| Open decisions for the next phase | To be asked at the start of Phase 3 |
 | Public site | https://temple-storm.pages.dev (Cloudflare Pages project `temple-storm`, deployed from `site/` by `.github/workflows/deploy.yml`) |
 
 ## Versions
@@ -18,6 +18,7 @@ Short, living status of the project. Update it every time a phase starts or clos
 |---|---|---|---|
 | `v00-base` | `temple_storm/v00_base/` | `/v00-base/` | — |
 | `v01-webgpu` | `temple_storm/v01_webgpu/` | `/v01-webgpu/` | `docs/phases/01-webgpu/README.md` |
+| `v02-stone` | `temple_storm/v02_stone/` | `/v02-stone/` | `docs/phases/02-stone/README.md` |
 
 ## Decisions taken
 
@@ -28,6 +29,11 @@ Short, living status of the project. Update it every time a phase starts or clos
 | 2026-11-24 | 1 | "Dense" particles: 10× small particles (grit, sparks, splashes), 3× dust clouds, measured at 90 FPS during impacts. |
 | 2026-11-24 | 1 | Dust softened by height above terrain; depth-based soft particles only for mist. |
 | 2026-11-24 | site | Home page hero framing kept as is. |
+| 2026-11-24 | 2 | Bake strategy A: a seamless granite texture set baked in Blender, applied with triplanar projection. Edge wear computed exactly in the shader from each piece's box or cylinder shape; baked AO stays in the vertex colors. |
+| 2026-11-24 | 2 | Grey granite. |
+| 2026-11-24 | 2 | Review feedback: the granite reads as new and slick. Temple stays **weathered granite**, eroded in **both** real geometry (Blender: chipped corners and edges, uneven faces) and the shader (pitting, erosion relief, high roughness, lichen, runoff stains). |
+| 2026-11-24 | 2 | **Boulders become raw limestone**, rounded by weathering (own Blender material and rounded shapes), no longer granite. |
+| 2026-11-24 | 2 | **Platform floor rebuilt as uneven paving slabs**: raised, sunk and tilted slabs, gaps, cracked and missing slabs, steps worn in the middle. No vegetation in the joints at this stage. |
 
 ## Working setup
 
@@ -55,4 +61,6 @@ In addition to `docs/PLAN.md` section 4.5:
 ## Known issues carried forward
 
 - Hero shot of the flythrough partly blocked by an object close to the lens (since v00).
+- v02 runs about 20 FPS below v01 on the reference Mac (787k triangles); Reset takes about 250 ms.
+- Blender's bake scene must keep the Standard view transform, or colour textures are altered on save.
 - See also `docs/PLAN.md` section 1 and the limitations in each phase record.
