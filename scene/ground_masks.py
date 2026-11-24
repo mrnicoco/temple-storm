@@ -1,8 +1,10 @@
 """Ground masks for the terrain (Phase 3).
 
 build_masks(scene, out_dir) reads the Terrain grid (161 x 161 over 130 m) and writes:
-  ground_splat.png   RGBA, 512 x 512, Non-Color: R dirt, G scree, B rock, A macro variation.
-                     Grass = 1 - (R + G + B). Pixel (0, 0) is Blender (-65, -65); rows go toward +Y.
+  ground_splat.png   RGB, 512 x 512, Non-Color: R dirt, G scree, B rock. Grass = 1 - (R + G + B).
+  ground_hollow.png  greyscale, 512 x 512: hollows and low points (wet, muddy dirt in the viewer).
+                     No alpha channel anywhere: browsers premultiply alpha when decoding images.
+                     Pixel (0, 0) is Blender (-65, -65); rows go toward +Y.
   ground_preview.png colour-coded top view for checking (not used by the viewer).
 Blender coordinates (Z up). In the viewer: u = (x + 65) / 130, v = (-z + 65) / 130.
 """
@@ -88,15 +90,19 @@ def build_masks(scene, out_dir):
     tot = dirt + scree + rock; k = np.where(tot > 1, 1 / np.maximum(tot, 1e-6), 1.0)
     dirt, scree, rock = dirt * k, scree * k, rock * k
     grass = np.clip(1 - dirt - scree - rock, 0, 1)
-    macro = _noise(3, 9, octaves=2)
-    splat = np.stack([dirt, scree, rock, macro], -1).astype(np.float32)
+    macro = _noise(3, 9, octaves=2)                    # preview only; the viewer uses its own low-frequency noise
+    one = np.ones_like(dirt)
+    splat = np.stack([dirt, scree, rock, one], -1).astype(np.float32)
+    hol = np.stack([hollow, hollow, hollow, one], -1).astype(np.float32)
     # write images (Non-Color PNG, exact values)
-    def save(arr, name):
-        img = bpy.data.images.get(name) or bpy.data.images.new(name, R, R, alpha=True, float_buffer=False)
+    bake = bpy.data.scenes["GraniteBake"]; bake.view_settings.view_transform = 'Standard'
+    st = bake.render.image_settings; st.file_format = 'PNG'; st.color_depth = '8'
+    def save(arr, name, mode="RGB"):
+        img = bpy.data.images.get(name) or bpy.data.images.new(name, R, R, alpha=False, float_buffer=False)
         if tuple(img.size) != (R, R): img.scale(R, R)
         img.colorspace_settings.name = 'Non-Color'; img.pixels.foreach_set(arr.ravel())
-        img.filepath_raw = os.path.join(out_dir, name + ".png"); img.file_format = 'PNG'; img.save()
-    save(splat, "ground_splat")
+        st.color_mode = mode; img.save_render(os.path.join(out_dir, name + ".png"), scene=bake)
+    save(splat, "ground_splat"); save(hol, "ground_hollow", "BW")
     cols = {"grass": (0.30, 0.40, 0.16), "dirt": (0.45, 0.33, 0.22), "scree": (0.55, 0.55, 0.55), "rock": (0.88, 0.86, 0.80)}
     prev = sum(w[..., None] * np.array(cols[k]) for k, w in (("grass", grass), ("dirt", dirt), ("scree", scree), ("rock", rock)))
     prev *= (0.75 + 0.25 * macro)[..., None]

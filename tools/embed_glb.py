@@ -15,6 +15,16 @@ TEXTURES = {                       # placeholder -> file name
     "__TEX_WEATHER__": "weather.jpg",
     "__TEX_LIME__": "limestone_color.jpg",
     "__TEX_LIME_RH__": "limestone_rh.jpg",
+    "__TEX_GRASS__": "grass_color.jpg",
+    "__TEX_GRASS_RH__": "grass_rh.jpg",
+    "__TEX_DIRT__": "dirt_color.jpg",
+    "__TEX_DIRT_RH__": "dirt_rh.jpg",
+    "__TEX_SCREE__": "scree_color.jpg",
+    "__TEX_SCREE_RH__": "scree_rh.jpg",
+    "__TEX_ROCK__": "rock_color.jpg",
+    "__TEX_ROCK_RH__": "rock_rh.jpg",
+    "__TEX_SPLAT__": "ground_splat.png",
+    "__TEX_HOLLOW__": "ground_hollow.png",
 }
 
 args = sys.argv[1:]

@@ -75,7 +75,7 @@ for o in objs: o.select_set(True)
 bpy.context.view_layer.objects.active = objs[0]
 bpy.ops.object.bake(type='AO', target='VERTEX_COLORS')
 
-# Combine: terrain = base color x AO, ruins = AO (floored at 0.15)
+# Combine: terrain = base color x AO (alpha = AO), ruins = AO (floored at 0.15)
 for o in objs:
     ca = o.data.color_attributes; ao = ca["AO"].data
     base = ca["BaseCol"].data if "BaseCol" in ca else None
@@ -84,7 +84,7 @@ for o in objs:
         a = 0.15 + 0.85 * ao[i].color[0]
         if cav is not None: a *= 1.0 - 0.7 * cav[i].color[0]
         if base is not None:
-            b = base[i].color; ao[i].color = (b[0] * a, b[1] * a, b[2] * a, 1.0)
+            b = base[i].color; ao[i].color = (b[0] * a, b[1] * a, b[2] * a, a)    # alpha = AO alone (Phase 3 ground shader)
         else:
             ao[i].color = (a, a, a, 1.0)
     if base is not None: ca.remove(ca["BaseCol"])
