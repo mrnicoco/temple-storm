@@ -36,6 +36,8 @@ Short, living status of the project. Update it every time a phase starts or clos
 | 2026-11-24 | 2 | **Platform floor rebuilt as uneven paving slabs**: raised, sunk and tilted slabs, gaps, cracked and missing slabs, steps worn in the middle. No vegetation in the joints at this stage. |
 | 2026-11-24 | 3 | **Mountain valley**: sparse alpine grass, grey-brown dirt, grey scree, bare limestone rock. Ground sets: grass, dirt, scree, rock; mud is wet darkened dirt in hollows and craters. |
 | 2026-11-24 | 3 | **Balanced** grass, dirt and rock. **No standing water** before Phase 7. |
+| 2026-11-25 | 3 | Review: terrain too smooth. **Relief comes from geometry**: terrain sculpted from the masks on a **641 × 641 grid (20.3 cm, exactly 4× the physics grid)**; turf raised, worn dirt and hollows sunk. **Physics stays on the 161 × 161 grid.** |
+| 2026-11-25 | 3 | **Limestone cliffs and outcrops** as separate Blender meshes (near-vertical faces, bedding ledges, joints), **a mix of low outcrops (2–5 m) and tall cliffs (8–20 m)**, static colliders. |
 
 ## Working setup
 
