@@ -1,0 +1,5 @@
+{
+  "version": "v02-stone",
+  "ground_shot": {"camera": [9, 1.9, -9], "target": [-3, 4.5, -38]},
+  "idle_fps": 120.1, "p95_ms": 8.7, "max_ms": 9.3
+}
