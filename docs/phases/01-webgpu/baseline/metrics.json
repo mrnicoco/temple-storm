@@ -1,0 +1,27 @@
+{
+  "version": "v00-base",
+  "date": "2026-11-24",
+  "machine": "Apple M1 Pro, Chrome, 1452x772 CSS px, devicePixelRatio 2 (renderer capped at 1.75), 120 Hz display",
+  "demo_shot": {
+    "camera": [
+      16,
+      9,
+      -16
+    ],
+    "target": [
+      -1,
+      4,
+      -33
+    ]
+  },
+  "impact_two_waves_6s": {
+    "fps": 97.7,
+    "avg_ms": 10.24,
+    "p95_ms": 9.1,
+    "max_ms": 625,
+    "boulders": 3,
+    "fragments": 27
+  },
+  "idle": "invalid (page warming up and throttled); remeasure under identical conditions",
+  "notes": "One 625 ms hitch during impacts: first-use shader compilation or terrain trimesh rebuild. Target for Phase 1."
+}
