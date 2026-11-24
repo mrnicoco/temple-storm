@@ -13,6 +13,8 @@ TEXTURES = {                       # placeholder -> file name
     "__TEX_GRANITE__": "granite_color.jpg",
     "__TEX_GRANITE_RH__": "granite_rh.jpg",
     "__TEX_WEATHER__": "weather.jpg",
+    "__TEX_LIME__": "limestone_color.jpg",
+    "__TEX_LIME_RH__": "limestone_rh.jpg",
 }
 
 args = sys.argv[1:]
