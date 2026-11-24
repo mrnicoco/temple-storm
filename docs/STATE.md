@@ -30,6 +30,9 @@ Short, living status of the project. Update it every time a phase starts or clos
 | 2026-11-24 | site | Home page hero framing kept as is. |
 | 2026-11-24 | 2 | Bake strategy A: a seamless granite texture set baked in Blender, applied with triplanar projection. Edge wear computed exactly in the shader from each piece's box or cylinder shape; baked AO stays in the vertex colors. |
 | 2026-11-24 | 2 | Grey granite. |
+| 2026-11-24 | 2 | Review feedback: the granite reads as new and slick. Temple stays **weathered granite**, eroded in **both** real geometry (Blender: chipped corners and edges, uneven faces) and the shader (pitting, erosion relief, high roughness, lichen, runoff stains). |
+| 2026-11-24 | 2 | **Boulders become raw limestone**, rounded by weathering (own Blender material and rounded shapes), no longer granite. |
+| 2026-11-24 | 2 | **Platform floor rebuilt as uneven paving slabs**: raised, sunk and tilted slabs, gaps, cracked and missing slabs, steps worn in the middle. No vegetation in the joints at this stage. |
 
 ## Working setup
 
