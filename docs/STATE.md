@@ -9,7 +9,7 @@ Short, living status of the project. Update it every time a phase starts or clos
 | Latest validated version | `v02-stone` (tag), folder `~/blender_bake_demo/temple_storm/v02_stone/` |
 | Phase in progress | Phase 3 — Ground (`v03-ground`), branch `phase/03-ground` |
 | Next phase | Phase 3 — Ground (`v03-ground`) |
-| Open decisions for the next phase | To be asked at the start of Phase 3 |
+| Open decisions for the next phase | None (settled below) |
 | Public site | https://temple-storm.pages.dev (Cloudflare Pages project `temple-storm`, deployed from `site/` by `.github/workflows/deploy.yml`) |
 
 ## Versions
@@ -34,6 +34,8 @@ Short, living status of the project. Update it every time a phase starts or clos
 | 2026-11-24 | 2 | Review feedback: the granite reads as new and slick. Temple stays **weathered granite**, eroded in **both** real geometry (Blender: chipped corners and edges, uneven faces) and the shader (pitting, erosion relief, high roughness, lichen, runoff stains). |
 | 2026-11-24 | 2 | **Boulders become raw limestone**, rounded by weathering (own Blender material and rounded shapes), no longer granite. |
 | 2026-11-24 | 2 | **Platform floor rebuilt as uneven paving slabs**: raised, sunk and tilted slabs, gaps, cracked and missing slabs, steps worn in the middle. No vegetation in the joints at this stage. |
+| 2026-11-24 | 3 | **Mountain valley**: sparse alpine grass, grey-brown dirt, grey scree, bare limestone rock. Ground sets: grass, dirt, scree, rock; mud is wet darkened dirt in hollows and craters. |
+| 2026-11-24 | 3 | **Balanced** grass, dirt and rock. **No standing water** before Phase 7. |
 
 ## Working setup
 
