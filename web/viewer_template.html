@@ -502,10 +502,15 @@ try {
       base = mix(base, vec3(0.5, 0.5, 0.38), smoothstep(0.72, 0.8, wtr.y).mul(0.55));   // pale lichen
       base = mix(base, vec3(0.12, 0.11, 0.1), smoothstep(0.9, 0.96, wtr.z).mul(0.5));    // dark lichen dots
     }
+    if (!fresh) base = base.mul(vertexColor().x);                                   // baked AO with carved pits, grooves, cracks
     m.colorNode = base;
-    m.roughnessNode = tclamp(rhS.x.add(fresh ? 0.0 : 0.04), 0.6, 0.98);
+    m.roughnessNode = fresh ? tclamp(rhS.x, 0.6, 0.98) : tclamp(rhS.x.add(0.05), 0.88, 1.0);
     m.metalnessNode = float(0);
-    m.normalNode = bumpMap(rhS.y, 1.4);
+    if (fresh) m.normalNode = bumpMap(rhS.y, 1.4);
+    else {                                                                            // fine grain + coarser relief
+      const coarse = triplanarTextures(texture(limeRHTex), null, null, s.mul(0.3)).y;
+      m.normalNode = bumpFrom(rhS.y.mul(0.7).add(coarse.mul(1.2)), 1.8);
+    }
     return m;
   }
   const rockMat = limestoneMaterial(), chunkMat = limestoneMaterial({ fresh: true });
@@ -527,8 +532,12 @@ try {
   const gltf = await new GLTFLoader().setDRACOLoader(draco).parseAsync(glbBuffer, '');
   gltf.scene.updateMatrixWorld(true);
   const meshes = []; gltf.scene.traverse(o => { if (o.isMesh) meshes.push(o); });
-  let terrain = null; const pieces = [];
+  let terrain = null; const pieces = [], boulderTemplates = [];
   for (const m of meshes) {
+    if (m.name.startsWith('Boulder_')) {             // limestone boulder library (Blender): templates, not scene pieces
+      if (!m.geometry.attributes.normal) m.geometry.computeVertexNormals();
+      boulderTemplates.push(m.geometry); m.removeFromParent(); continue;
+    }
     scene.attach(m);
     const g = m.geometry;
     if (!g.attributes.normal) g.computeVertexNormals();
@@ -667,6 +676,11 @@ try {
   // Boulders: lumpy, water-worn limestone with a few softly flattened faces (smooth shading).
   // Fragments (angular = true): coarse shape, strong irregularity and sharp planar breaks (flat facets).
   function rockGeo(r, angular = false) {
+    if (!angular && boulderTemplates.length) {        // a weathered boulder from the Blender library, scaled and turned
+      const g = boulderTemplates[Math.random() * boulderTemplates.length | 0].clone();
+      g.scale(r, r, r); g.rotateY(rand(0, 6.283)); g.rotateX(rand(-0.3, 0.3));
+      boxUV(g, 0.55); return g;
+    }
     let g = new THREE.IcosahedronGeometry(r, angular ? 1 : 3);
     g.deleteAttribute('normal'); g.deleteAttribute('uv');
     if (!angular) g = mergeVertices(g);
@@ -683,14 +697,22 @@ try {
       for (const pl of planes) { const h = w.dot(pl.d) - pl.o; if (h > 0) w.addScaledVector(pl.d, -h * (angular ? 1.0 : 0.85)); }
       p.setXYZ(i, w.x, w.y, w.z);
     }
-    g.computeVertexNormals(); return g;
+    g.computeVertexNormals(); boxUV(g, 0.55);
+    g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(p.count * 3).fill(1), 3));
+    return g;
   }
+  // Convex hull from at most ~600 points (library boulders have ~2,500 vertices).
+  const hullPoints = g => {
+    const a = g.attributes.position.array, n = a.length / 3, step = n > 900 ? Math.ceil(n / 600) : 1;
+    if (step === 1) return new Float32Array(a);
+    const o = []; for (let i = 0; i < n; i += step) o.push(a[i * 3], a[i * 3 + 1], a[i * 3 + 2]); return new Float32Array(o);
+  };
   function spawnRock(x, y, z, r, vel, small = false) {
     const geo = rockGeo(r, small), mesh = new THREE.Mesh(geo, (typeof graniteOn === 'undefined' || graniteOn) ? (small ? chunkMat : rockMat) : oldRockMat); mesh.castShadow = mesh.receiveShadow = true; scene.add(mesh);
     const d = RAPIER.RigidBodyDesc.dynamic().setTranslation(x, y, z).setLinvel(vel.x, vel.y, vel.z)
       .setAngvel({ x: rand(-2, 2), y: rand(-1, 1), z: rand(-2, 2) }).setCcdEnabled(true).setAngularDamping(0.02).setLinearDamping(0.0);
     const body = world.createRigidBody(d);
-    const cd = (RAPIER.ColliderDesc.convexHull(new Float32Array(geo.attributes.position.array)) || RAPIER.ColliderDesc.ball(r))
+    const cd = (RAPIER.ColliderDesc.convexHull(hullPoints(geo)) || RAPIER.ColliderDesc.ball(r))
       .setDensity(2.7).setFriction(0.9).setRestitution(0.18);
     world.createCollider(cd, body);
     const b = { mesh, body, r, small, age: 0, prevV: new THREE.Vector3(vel.x, vel.y, vel.z), lastImpact: -1 };

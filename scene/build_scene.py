@@ -46,6 +46,10 @@ for p in layout():
     else:
         v, f, s = drum_mesh(*p['dims']); make(p['name'], v, f, p['loc'], p['rot'], smooth=s)
 
+# ---------------- limestone boulder library (Phase 2) ----------------
+import boulders
+for _b in boulders.make_all(sc): _b.data.materials.append(mat)
+
 # ---------------- erosion (Phase 2) ----------------
 import erode, math
 erode.erode_all(sc.name)
@@ -75,13 +79,16 @@ bpy.ops.object.bake(type='AO', target='VERTEX_COLORS')
 for o in objs:
     ca = o.data.color_attributes; ao = ca["AO"].data
     base = ca["BaseCol"].data if "BaseCol" in ca else None
+    cav = ca["Cav"].data if "Cav" in ca else None               # boulders: carved depth darkens pits, grooves, cracks
     for i in range(len(ao)):
         a = 0.15 + 0.85 * ao[i].color[0]
+        if cav is not None: a *= 1.0 - 0.7 * cav[i].color[0]
         if base is not None:
             b = base[i].color; ao[i].color = (b[0] * a, b[1] * a, b[2] * a, 1.0)
         else:
             ao[i].color = (a, a, a, 1.0)
     if base is not None: ca.remove(ca["BaseCol"])
+    if cav is not None: ca.remove(ca["Cav"])
     ca.active_color = ca["AO"]
 
 # ---------------- export ----------------
