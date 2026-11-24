@@ -7,9 +7,9 @@ Short, living status of the project. Update it every time a phase starts or clos
 | | |
 |---|---|
 | Latest validated version | `v01-webgpu` (tag), folder `~/blender_bake_demo/temple_storm/v01_webgpu/` |
-| Phase in progress | None |
+| Phase in progress | Phase 2 — Stone materials (`v02-stone`), branch `phase/02-stone` |
 | Next phase | Phase 2 — Stone materials (`v02-stone`) |
-| Open decisions for the next phase | Bake strategy: tileable texture set + per-vertex wear (A, recommended) or unique per-object bakes (B); granite color variety (grey, pink, mixed) |
+| Open decisions for the next phase | None (settled below) |
 | Public site | https://temple-storm.pages.dev (Cloudflare Pages project `temple-storm`, deployed from `site/` by `.github/workflows/deploy.yml`) |
 
 ## Versions
@@ -28,6 +28,8 @@ Short, living status of the project. Update it every time a phase starts or clos
 | 2026-11-24 | 1 | "Dense" particles: 10× small particles (grit, sparks, splashes), 3× dust clouds, measured at 90 FPS during impacts. |
 | 2026-11-24 | 1 | Dust softened by height above terrain; depth-based soft particles only for mist. |
 | 2026-11-24 | site | Home page hero framing kept as is. |
+| 2026-11-24 | 2 | Bake strategy A: a seamless granite texture set baked in Blender, applied with triplanar projection. Edge wear computed exactly in the shader from each piece's box or cylinder shape; baked AO stays in the vertex colors. |
+| 2026-11-24 | 2 | Grey granite. |
 
 ## Working setup
 
