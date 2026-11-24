@@ -12,6 +12,7 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 TEXTURES = {                       # placeholder -> file name
     "__TEX_GRANITE__": "granite_color.jpg",
     "__TEX_GRANITE_RH__": "granite_rh.jpg",
+    "__TEX_WEATHER__": "weather.jpg",
 }
 
 args = sys.argv[1:]

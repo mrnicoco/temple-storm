@@ -41,6 +41,7 @@ def erode_piece(ob, kind, strength=1.0, target=0.07):
     hi = Vector((max(v.co.x for v in bm.verts), max(v.co.y for v in bm.verts), max(v.co.z for v in bm.verts)))
     c, half = (lo + hi) / 2, (hi - lo) / 2
     sd = _seed(ob.name)
+    tread_front = float(ob.get("tread_front", 0.0)) > 0.5
     k = strength
     corner_cut = {}                                   # one random break depth per corner
     moves = []
@@ -78,6 +79,10 @@ def erode_piece(ob, kind, strength=1.0, target=0.07):
             arris = 1.0 - math.sin(math.pi * u)
             d += arris ** 3 * (noise.noise(p * 3.0 + sd * 0.4) * 0.5 + 0.5) * 0.018 * k
         d += max(0.0, noise.noise(p * 16.0 + sd * 2.1) - 0.45) * 0.035 * k
+        if tread_front and v.normal.z > 0.5:
+            # footsteps: a dish centred on the stair axis, deepest mid-tread
+            xw = (ob.matrix_world @ v.co).x
+            d += 0.06 * math.exp(-(xw / 3.0) ** 2) * max(0.0, 1.0 - (p.y / max(half.y, 1e-3)) ** 2)
         moves.append((v, v.normal.copy(), d))
     for v, n, d in moves:
         v.co -= n * d
@@ -96,6 +101,10 @@ def erode_all(scene_name="StormRuins"):
             stats["faces"] += erode_piece(ob, "drum", 1.0, 0.07)
         elif n.startswith("Block_"):
             stats["faces"] += erode_piece(ob, "block", 1.0, 0.07)
+        elif n.startswith(("Static_Slab", "Static_Tread")):
+            stats["faces"] += erode_piece(ob, "block", 1.0, 0.1)
+        elif n.startswith(("Static_Found", "Static_Core")):
+            continue
         elif n.startswith("Static_") and not n.startswith("Static_Step"):
             stats["faces"] += erode_piece(ob, "block", 1.6, 0.2)
         else:

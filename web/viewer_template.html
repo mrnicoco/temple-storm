@@ -108,7 +108,7 @@ const PARAMS = new URLSearchParams(location.search);
 const DEMO = PARAMS.has('demo');
 const DEMO_MODE = PARAMS.get('demo') || 'stone';            // ?demo (stone close-up) or ?demo=impact
 
-const DATA = { glb: '__GLB__', granite: '__TEX_GRANITE__', graniteRH: '__TEX_GRANITE_RH__' };
+const DATA = { glb: '__GLB__', granite: '__TEX_GRANITE__', graniteRH: '__TEX_GRANITE_RH__', weather: '__TEX_WEATHER__' };
 const T_SIZE = 130, T_N = 161, T_HALF = T_SIZE / 2, T_STEP = T_SIZE / (T_N - 1);
 const $ = id => document.getElementById(id);
 const setMsg = t => { $('loadmsg').textContent = t; };
@@ -420,7 +420,7 @@ try {
   const loadTex = (b64, file, srgb) => new Promise((res, rej) => texLoader.load(
     b64.length > 64 ? 'data:image/jpeg;base64,' + b64 : (PARAMS.get('tex') || '../build/') + file,
     t => { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 8; t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace; res(t); }, undefined, rej));
-  const [graniteTex, graniteRHTex] = await Promise.all([loadTex(DATA.granite, 'granite_color.jpg', true), loadTex(DATA.graniteRH, 'granite_rh.jpg', false)]);
+  const [graniteTex, graniteRHTex, weatherTex] = await Promise.all([loadTex(DATA.granite, 'granite_color.jpg', true), loadTex(DATA.graniteRH, 'granite_rh.jpg', false), loadTex(DATA.weather, 'weather.jpg', false)]);
   const GRANITE_TILE = 0.45;                      // metres per texture tile
   // Bump from any height expression (textures or procedural), using screen-space slopes.
   // Same construction as three's BumpMapNode (Mikkelsen, normalized surface derivatives).
@@ -458,13 +458,14 @@ try {
     const up = smoothstep(-0.2, 0.8, normalLocal.y);
     // relief: crystal grain + the same texture 7x larger (pitting, erosion hollows) + scattered pits
     const coarse = triplanarTextures(texture(graniteRHTex), null, null, s.mul(0.14)).y;
-    const pits = smoothstep(0.58, 0.86, mx_noise_float(p.mul(9.0)).mul(0.5).add(0.5));
+    // weathering patterns baked in Blender (R patina, G lichen, B pits and spots), 2 m tile, object space
+    const wtr = triplanarTextures(texture(weatherTex), null, null, float(0.5));
+    const pits = smoothstep(0.62, 0.9, wtr.z);
     const relief = height.mul(0.55).add(coarse.mul(1.3)).sub(pits.mul(0.9));
     // weathering: warm patina, lichen, orange crustose spots, runoff streaks
-    const patina = mx_fractal_noise_float(p.mul(0.7), 3, 2.0, 0.5).mul(0.5).add(0.5);
-    const lichenN = mx_fractal_noise_float(p.mul(3.2).add(vec3(7.1, 3.3, 1.9)), 5, 2.2, 0.6).mul(0.5).add(0.5);
-    const lichen = smoothstep(0.62, 0.7, lichenN.add(up.mul(0.1)).add(grime.mul(0.05)));        // small, ragged colonies
-    const crust = smoothstep(0.74, 0.82, mx_noise_float(p.mul(14.0).add(2.0)).mul(0.5).add(0.5)).mul(up);
+    const patina = wtr.x;
+    const lichen = smoothstep(0.7, 0.8, wtr.y.add(up.mul(0.1)).add(grime.mul(0.05)));            // small, ragged colonies
+    const crust = smoothstep(0.9, 0.96, wtr.z).mul(up);
     const runoff = smoothstep(0.25, 0.8, mx_noise_float(vec3(p.x.mul(3.0), p.y.mul(0.18), p.z.mul(3.0))).mul(0.5).add(0.5))
       .mul(vertical).mul(smoothstep(-0.2, 0.9, p.y.div(half.y.add(0.001))));
     base = base.mul(attribute('aTint', 'vec3'));

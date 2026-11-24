@@ -41,7 +41,8 @@ attr = ter.data.color_attributes.new("BaseCol", 'FLOAT_COLOR', 'POINT')
 for i, c in enumerate(COL): attr.data[i].color = (c[0], c[1], c[2], 1.0)
 for p in layout():
     if p['type'] == 'box':
-        v, f = box_mesh(*p['dims']); make(p['name'], v, f, p['loc'], p['rot'])
+        v, f = box_mesh(*p['dims']); ob = make(p['name'], v, f, p['loc'], p['rot'])
+        for k, val in p.get('props', {}).items(): ob[k] = val
     else:
         v, f, s = drum_mesh(*p['dims']); make(p['name'], v, f, p['loc'], p['rot'], smooth=s)
 
