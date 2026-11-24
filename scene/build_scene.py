@@ -39,6 +39,8 @@ V, F, COL = terrain()
 ter = make("Terrain", V, F, all_smooth=True)
 attr = ter.data.color_attributes.new("BaseCol", 'FLOAT_COLOR', 'POINT')
 for i, c in enumerate(COL): attr.data[i].color = (c[0], c[1], c[2], 1.0)
+import terrain_fine
+print('fine terrain', terrain_fine.refine(ter))   # Phase 3: 641 x 641, sculpted from the masks
 for p in layout():
     if p['type'] == 'box':
         v, f = box_mesh(*p['dims']); ob = make(p['name'], v, f, p['loc'], p['rot'])

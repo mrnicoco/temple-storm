@@ -114,6 +114,7 @@ const DATA = { glb: '__GLB__', granite: '__TEX_GRANITE__', graniteRH: '__TEX_GRA
   grass: '__TEX_GRASS__', grassRH: '__TEX_GRASS_RH__', dirt: '__TEX_DIRT__', dirtRH: '__TEX_DIRT_RH__',
   scree: '__TEX_SCREE__', screeRH: '__TEX_SCREE_RH__', rock: '__TEX_ROCK__', rockRH: '__TEX_ROCK_RH__', splat: '__TEX_SPLAT__', hollow: '__TEX_HOLLOW__' };
 const T_SIZE = 130, T_N = 161, T_HALF = T_SIZE / 2, T_STEP = T_SIZE / (T_N - 1);
+const T_FN = 641, T_SUB = 4, T_FSTEP = T_SIZE / (T_FN - 1);   // fine render grid (Phase 3); every 4th vertex is a physics grid point
 const $ = id => document.getElementById(id);
 const setMsg = t => { $('loadmsg').textContent = t; };
 const nextFrame = () => new Promise(r => requestAnimationFrame(() => r()));
@@ -534,13 +535,10 @@ try {
     const suv = vec2(wp.x.add(65).div(130), wp.z.negate().add(65).div(130));
     const sp = texture(gTex.splat, suv), hollow = texture(gTex.hollow, suv).x;
     const far = smoothstep(18.0, 60.0, length(cameraPosition.sub(wp)));               // a larger scale fades in with distance
+    // Top-down projection for all four (vertical rock faces are the cliff meshes); the far scale blends colour only.
     const layer = (n) => {
-      if (n === 'rock') {                                                               // triplanar: rock sits on steep faces
-        const s = float(1 / GROUND_TILE.rock);
-        return { c: triplanarTextures(texture(gTex.rock), null, null, s, wp, normalWorld).xyz, rh: triplanarTextures(texture(gTex.rockRH), null, null, s, wp, normalWorld) };
-      }
       const uvN = wp.xz.div(GROUND_TILE[n]), uvF = wp.xz.div(GROUND_TILE[n] * 4.3).add(vec2(0.37, 0.71));
-      return { c: mix(texture(gTex[n], uvN).xyz, texture(gTex[n], uvF).xyz, far), rh: mix(texture(gTex[n + 'RH'], uvN), texture(gTex[n + 'RH'], uvF), far) };
+      return { c: mix(texture(gTex[n], uvN).xyz, texture(gTex[n], uvF).xyz, far), rh: texture(gTex[n + 'RH'], uvN) };
     };
     const L = GROUND_SETS.map(n => ({ n, ...layer(n) }));
     const w = [tclamp(float(1).sub(sp.x).sub(sp.y).sub(sp.z), 0.0, 1.0), sp.x, sp.y, sp.z];   // grass, dirt, scree, rock
@@ -553,12 +551,12 @@ try {
     let col = vec3(0.0), rough = float(0.0), height = float(0.0);
     L.forEach((l, i) => { col = col.add(l.c.mul(vec3(...GROUND_TINT[l.n])).mul(k[i])); rough = rough.add(l.rh.x.mul(k[i])); height = height.add(l.rh.y.mul(k[i])); });
     // large-scale variation: brightness, and drier grass in patches
-    const macro = mx_fractal_noise_float(vec3(wp.x.mul(0.025), 0.0, wp.z.mul(0.025)), 3, 2.0, 0.5).mul(0.5).add(0.5);
+    const macro = smoothstep(0.15, 0.85, texture(weatherTex, wp.xz.div(45.0)).x);      // baked patina pattern stretched over 45 m
     col = col.mul(mix(float(0.82), float(1.12), macro));
     col = mix(col, col.mul(vec3(1.18, 1.06, 0.78)), k[0].mul(smoothstep(0.45, 0.8, macro)).mul(0.7));
     // mud: wet, darkened dirt in hollows and in fresh craters
-    const mud = tmax(hollow.mul(k[1].add(k[0].mul(0.3))).mul(0.85), attribute('aMud', 'float'));
-    col = mix(col, col.mul(vec3(0.42, 0.38, 0.34)), mud);
+    const mud = tmax(hollow.mul(k[1].add(k[0].mul(0.3))).mul(0.7), attribute('aMud', 'float'));
+    col = mix(col, col.mul(vec3(0.64, 0.6, 0.55)), mud);                 // wet, not black: the relief does the rest
     rough = mix(rough, float(0.48), mud.mul(0.85));
     m.colorNode = col.mul(vertexColor().w);                                             // AO baked in Blender (vertex alpha)
     m.roughnessNode = tclamp(rough, 0.35, 1.0);
@@ -614,20 +612,31 @@ try {
   terrain.material = terrainMat; terrain.castShadow = true;
   const tg = terrain.geometry, tpos = tg.attributes.position, tcol = tg.attributes.color;
   { const uv = new Float32Array(tpos.count * 2); for (let i = 0; i < tpos.count; i++) { uv[i * 2] = tpos.getX(i) * 0.11; uv[i * 2 + 1] = tpos.getZ(i) * 0.11; } tg.setAttribute('uv', new THREE.BufferAttribute(uv, 2)); }
-  const tpos0 = tpos.array.slice(), tcol0 = tcol.array.slice();
+  const tpos0 = tpos.array.slice(), tcol0 = tcol.array.slice(), tnorm0 = tg.attributes.normal.array.slice();
   vgi = new Int32Array(tpos.count);
+  const fineIdx = new Int32Array(T_FN * T_FN).fill(-1);          // fine grid cell -> vertex index (Draco may reorder vertices)
   function rebuildGrid() {
     for (let i = 0; i < tpos.count; i++) {
-      const gx = Math.round((tpos.getX(i) + T_HALF) / T_STEP), gz = Math.round((tpos.getZ(i) + T_HALF) / T_STEP);
-      const k = clamp(gz, 0, T_N - 1) * T_N + clamp(gx, 0, T_N - 1); vgi[i] = k; grid[k] = tpos.getY(i);
+      const fx = clamp(Math.round((tpos.getX(i) + T_HALF) / T_FSTEP), 0, T_FN - 1), fz = clamp(Math.round((tpos.getZ(i) + T_HALF) / T_FSTEP), 0, T_FN - 1);
+      fineIdx[fz * T_FN + fx] = i;
+      if (fx % T_SUB === 0 && fz % T_SUB === 0) { const k = (fz / T_SUB) * T_N + fx / T_SUB; vgi[i] = k; grid[k] = tpos.getY(i); } else vgi[i] = -1;
     }
   }
   rebuildGrid();
   { // compression must keep the full height grid: every cell filled exactly once
-    const seen = new Set(vgi); window.__terrainCheck = { verts: tpos.count, cells: seen.size, expected: T_N * T_N };
-    if (seen.size !== T_N * T_N) console.warn('Terrain grid incomplete after loading', window.__terrainCheck); }
+    const seen = new Set(vgi); seen.delete(-1); let fine = 0; for (const v of fineIdx) if (v >= 0) fine++;
+    window.__terrainCheck = { verts: tpos.count, cells: seen.size, expected: T_N * T_N, fine, fineExpected: T_FN * T_FN };
+    if (seen.size !== T_N * T_N || fine !== T_FN * T_FN) console.warn('Terrain grid incomplete after loading', window.__terrainCheck); }
   const tmud = new THREE.BufferAttribute(new Float32Array(tpos.count), 1); tg.setAttribute('aMud', tmud);   // fresh mud in craters (Phase 3)
   terrain.material = groundMat;
+  // Shadow proxy: the coarse 161 x 161 terrain casts the terrain's shadows; the 410k-vertex mesh only receives them.
+  // Lowered 20 cm so turf banks and hollows don't shadow themselves.
+  const shadowGeo = new THREE.PlaneGeometry(T_SIZE, T_SIZE, T_N - 1, T_N - 1); shadowGeo.rotateX(-Math.PI / 2);
+  { const sp = shadowGeo.attributes.position;
+    for (let i = 0; i < sp.count; i++) { const gx = Math.round((sp.getX(i) + T_HALF) / T_STEP), gz = Math.round((sp.getZ(i) + T_HALF) / T_STEP); sp.setY(i, grid[gz * T_N + gx] - 0.2); } }
+  const shadowProxy = new THREE.Mesh(shadowGeo, new THREE.MeshBasicNodeMaterial({ colorWrite: false, depthWrite: false }));
+  shadowProxy.castShadow = true; shadowProxy.receiveShadow = false; scene.add(shadowProxy);
+  terrain.castShadow = false;
   let tIndex = tg.index ? new Uint32Array(tg.index.array) : Uint32Array.from({ length: tpos.count }, (_, i) => i);
 
   // ---------------- particles ----------------
@@ -709,7 +718,7 @@ try {
     if (world) world.free();
     terrainCollider = null;
     world = new RAPIER.World({ x: 0, y: -9.81, z: 0 }); world.timestep = 1 / 60;
-    tpos.array.set(tpos0); tcol.array.set(tcol0); tmud.array.fill(0); tpos.needsUpdate = tcol.needsUpdate = tmud.needsUpdate = true; tg.computeVertexNormals(); rebuildGrid(); heightTex.needsUpdate = true;
+    tpos.array.set(tpos0); tcol.array.set(tcol0); tmud.array.fill(0); tg.attributes.normal.array.set(tnorm0); tg.attributes.normal.needsUpdate = true; tpos.needsUpdate = tcol.needsUpdate = tmud.needsUpdate = true; rebuildGrid(); heightTex.needsUpdate = true;
     makeTerrainCollider();
     const s = new THREE.Vector3(), c = new THREE.Vector3();
     for (const p of pieces) {
@@ -787,21 +796,32 @@ try {
   // ---------------- deformation & effects ----------------
   let colliderDirty = false, colliderTimer = 0;
   function crater(cx, cz, R, depth) {
-    const R2 = (R * 1.6) ** 2, mudR = 0.06, mudG = 0.045, mudB = 0.035;
+    // Only fine-grid vertices within reach are touched, and their normals are rebuilt locally (410k-vertex terrain).
+    const Rr = R * 1.6, R2 = Rr * Rr, mudR = 0.06, mudG = 0.045, mudB = 0.035;
+    const i0 = Math.max(0, Math.floor((cx - Rr + T_HALF) / T_FSTEP)), i1 = Math.min(T_FN - 1, Math.ceil((cx + Rr + T_HALF) / T_FSTEP));
+    const j0 = Math.max(0, Math.floor((cz - Rr + T_HALF) / T_FSTEP)), j1 = Math.min(T_FN - 1, Math.ceil((cz + Rr + T_HALF) / T_FSTEP));
+    if (i0 > i1 || j0 > j1) return;
     let touched = false;
-    for (let i = 0; i < tpos.count; i++) {
-      const dx = tpos.getX(i) - cx, dz = tpos.getZ(i) - cz, d2 = dx * dx + dz * dz;
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const v = fineIdx[j * T_FN + i]; if (v < 0) continue;
+      const dx = tpos.getX(v) - cx, dz = tpos.getZ(v) - cz, d2 = dx * dx + dz * dz;
       if (d2 > R2) continue;
       const d = Math.sqrt(d2) / R;
       const dy = -depth * Math.max(0, 1 - d * d) ** 2 + depth * 0.32 * Math.exp(-(((d - 1.05) / 0.22) ** 2));
-      tpos.setY(i, tpos.getY(i) + dy); grid[vgi[i]] = tpos.getY(i);
+      tpos.setY(v, tpos.getY(v) + dy); if (vgi[v] >= 0) grid[vgi[v]] = tpos.getY(v);
       const k = Math.max(0, 1 - d) * 0.8;
-      tcol.setXYZ(i, lerp(tcol.getX(i), mudR, k), lerp(tcol.getY(i), mudG, k), lerp(tcol.getZ(i), mudB, k));
-      tmud.setX(i, Math.max(tmud.getX(i), Math.min(1, k * 1.2)));
+      tcol.setXYZ(v, lerp(tcol.getX(v), mudR, k), lerp(tcol.getY(v), mudG, k), lerp(tcol.getZ(v), mudB, k));
+      tmud.setX(v, Math.max(tmud.getX(v), Math.min(1, k * 1.2)));
       touched = true;
     }
     if (!touched) return;
-    tpos.needsUpdate = tcol.needsUpdate = tmud.needsUpdate = true; tg.computeVertexNormals();
+    const tnorm = tg.attributes.normal;
+    const hAt = (i, j) => tpos.getY(fineIdx[clamp(j, 0, T_FN - 1) * T_FN + clamp(i, 0, T_FN - 1)]);
+    for (let j = Math.max(0, j0 - 1); j <= Math.min(T_FN - 1, j1 + 1); j++) for (let i = Math.max(0, i0 - 1); i <= Math.min(T_FN - 1, i1 + 1); i++) {
+      const nx = hAt(i - 1, j) - hAt(i + 1, j), nz = hAt(i, j - 1) - hAt(i, j + 1), ny = 2 * T_FSTEP, l = Math.hypot(nx, ny, nz);
+      tnorm.setXYZ(fineIdx[j * T_FN + i], nx / l, ny / l, nz / l);
+    }
+    tpos.needsUpdate = tcol.needsUpdate = tmud.needsUpdate = tnorm.needsUpdate = true;
     heightTex.needsUpdate = true;
     colliderDirty = true;
   }
