@@ -42,6 +42,7 @@ Work proceeds one plan step at a time. Each validated step is a commit tagged `v
 |---|---|
 | `v00-base` | Baked scene, physics, craters, shattering boulders, storm, flythrough, sound, lightning strikes on the temple. |
 | `v01-webgpu` | WebGPU renderer (three.js r187), TSL shaders, GPU compute particles (10× denser), heightfield terrain collider, no impact stalls. |
+| `v02-stone` | Weathered granite (eroded geometry, Blender-baked textures), uneven slab floor, limestone boulder library. |
 
 ## Controls
 
