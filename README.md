@@ -13,7 +13,10 @@ Boulders roll down the hillside, crater the terrain and shatter; lightning strik
 | `web/viewer_template.html` | The three.js viewer, with a `__GLB__` placeholder where the scene is embedded. |
 | `tools/embed_glb.py` | Embeds a GLB into the template to produce a standalone HTML file. |
 | `tools/make_test_glb.py` | Builds a stand-in GLB in the same format as the Blender export, to test the viewer without Blender. |
-| `docs/PLAN.md` | The step-by-step improvement plan. |
+| `docs/PLAN.md` | The detailed step-by-step improvement plan. |
+| `docs/STATE.md` | Where the work currently stands. |
+| `site/` | The public website: home page, illustrations, and one frozen folder per version (`site/vNN-name/index.html`). |
+| `.github/workflows/deploy.yml` | Deploys `site/` to Cloudflare Pages on every push to `main` that touches it. |
 
 Generated files (`build/`, `.blend` backups) are not committed.
 
@@ -26,6 +29,10 @@ python tools/embed_glb.py build/storm_ruins.glb build/storm_ruins.html
 ```
 
 The viewer needs an internet connection (three.js and Rapier load from a CDN). Serve it over HTTP rather than opening it as a local file, for example `python -m http.server` in the `build/` folder.
+
+## Website
+
+The `site/` folder is deployed to Cloudflare Pages (project `temple-storm`) by GitHub Actions, using the `CLOUDFLARE_TOKEN` repository secret. An optional `CLOUDFLARE_ACCOUNT_ID` secret pins the account if the token can see several. The home page lists every version; its data is the JSON block at the bottom of `site/index.html`.
 
 ## Versions
 

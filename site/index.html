@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Temple of the Storm</title>
+<meta name="description" content="Ancient ruins in a storm: a scene built in Blender and brought to life in the browser, improved one step at a time.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>⚡</text></svg>">
+<meta property="og:title" content="Temple of the Storm">
+<meta property="og:description" content="Ancient ruins in a storm, built in Blender and brought to life in the browser.">
+<meta property="og:image" content="assets/hero-lightning.jpg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;1,400&family=Instrument+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root {
+  --storm: #0e1622;
+  --storm-deep: #0a1019;
+  --mist: #3c4b5f;
+  --stone: #bdb09c;
+  --stone-dim: #8e8576;
+  --fire: #e8913a;
+  --flash: #dfe7ff;
+  --text: #e6e1d8;
+  --display: "Cormorant Garamond", Georgia, "Times New Roman", serif;
+  --body: "Instrument Sans", ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --measure: 36rem;
+  --gutter: clamp(1.25rem, 4vw, 3.5rem);
+}
+* { box-sizing: border-box; }
+html { background: var(--storm-deep); color-scheme: dark; scroll-behavior: smooth; }
+body {
+  margin: 0; background: var(--storm); color: var(--text);
+  font: 400 1.0625rem/1.65 var(--body);
+  -webkit-font-smoothing: antialiased;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+a { color: inherit; }
+img { max-width: 100%; display: block; }
+:focus-visible { outline: 2px solid var(--flash); outline-offset: 3px; border-radius: 2px; }
+
+/* ---------- Hero ---------- */
+.hero {
+  position: relative; min-height: 100svh; display: grid; align-items: end;
+  overflow: hidden; isolation: isolate;
+}
+.hero picture, .hero .flash { position: absolute; inset: 0; z-index: -2; }
+.hero img { width: 100%; height: 100%; object-fit: cover; object-position: 50% 55%; }
+.hero .flash { z-index: -1; opacity: 0; animation: strike 9s 2.5s infinite; }
+.hero::after {
+  content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none;
+  background:
+    linear-gradient(to top, var(--storm) 2%, rgba(14, 22, 34, .82) 22%, rgba(14, 22, 34, 0) 55%),
+    linear-gradient(to right, rgba(10, 16, 25, .55), rgba(10, 16, 25, 0) 60%);
+}
+@keyframes strike {
+  0%, 86%, 100% { opacity: 0; }
+  87% { opacity: .95; }
+  88% { opacity: .15; }
+  89.5% { opacity: 1; }
+  93% { opacity: .55; }
+  97% { opacity: 0; }
+}
+.hero-text {
+  padding: calc(env(safe-area-inset-top, 0px) + 6rem) var(--gutter) clamp(3rem, 9vh, 6rem);
+  max-width: 64rem;
+}
+.hero h1 {
+  font: 400 clamp(3.4rem, 10.5vw, 9.5rem)/.88 var(--display);
+  letter-spacing: -.015em; margin: 0 0 1.75rem; color: var(--stone);
+  text-shadow: 0 2px 40px rgba(0, 0, 0, .55);
+}
+.hero h1 span { display: block; padding-left: clamp(1.5rem, 9vw, 8rem); }
+.hero p { max-width: 30rem; margin: 0 0 2.25rem; font-size: 1.125rem; color: var(--text); }
+.actions { display: flex; flex-wrap: wrap; gap: .75rem 1.5rem; align-items: center; }
+.btn {
+  display: inline-block; text-decoration: none; font-weight: 600; font-size: 1rem;
+  padding: .85rem 1.6rem; border-radius: 999px; background: var(--fire); color: #1b1007;
+  transition: background .2s;
+}
+.btn:hover { background: #f3a456; }
+.link-quiet { color: var(--stone); text-underline-offset: .25em; text-decoration-color: rgba(189, 176, 156, .45); }
+.link-quiet:hover { color: var(--text); }
+
+/* ---------- Sections ---------- */
+section { padding: clamp(4.5rem, 11vw, 9rem) var(--gutter); }
+h2 {
+  font: 400 clamp(2.3rem, 5vw, 3.6rem)/1.05 var(--display);
+  margin: 0 0 1.5rem; color: var(--stone); letter-spacing: -.01em;
+}
+h3 { font: 500 1.6rem/1.2 var(--display); margin: 0 0 .6rem; color: var(--text); }
+.lede { max-width: var(--measure); font-size: 1.1875rem; color: var(--text); margin: 0; }
+.muted { color: var(--stone-dim); }
+
+/* Concept: alternating renders and text */
+.concept { max-width: 78rem; margin: 0 auto; }
+.concept-intro { margin-bottom: clamp(3rem, 8vw, 6rem); }
+.layer {
+  display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+  gap: clamp(1.5rem, 4vw, 4rem); align-items: center; margin-bottom: clamp(3.5rem, 9vw, 7rem);
+}
+.layer:nth-child(odd of .layer) figure { order: 2; }
+.layer figure { margin: 0; }
+.layer img { width: 100%; aspect-ratio: 16 / 10; object-fit: cover; border-radius: 3px; }
+.layer figcaption { font-size: .875rem; color: var(--stone-dim); margin-top: .6rem; }
+.layer p { max-width: 28rem; margin: 0; }
+.layer:last-child { margin-bottom: 0; }
+
+/* Pipeline */
+.pipeline { background: var(--storm-deep); }
+.pipeline-inner { max-width: 78rem; margin: 0 auto; }
+.steps {
+  list-style: none; margin: 3rem 0 0; padding: 0;
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0;
+  counter-reset: step;
+}
+.steps li {
+  position: relative; padding: 1.5rem 1.5rem 0 0; border-top: 1px solid var(--mist);
+  counter-increment: step;
+}
+.steps li::before {
+  content: counter(step); position: absolute; top: -.85rem; left: 0;
+  width: 1.7rem; height: 1.7rem; border-radius: 50%; display: grid; place-items: center;
+  background: var(--storm-deep); border: 1px solid var(--flash); color: var(--flash); font-size: .8125rem; font-weight: 600;
+}
+.steps h3 { font-size: 1.35rem; margin-top: .75rem; }
+.steps p { margin: 0; font-size: .9688rem; color: var(--stone-dim); max-width: 18rem; }
+
+/* Versions timeline */
+.versions-inner { max-width: 52rem; margin: 0 auto; }
+.timeline { list-style: none; margin: 3rem 0 0; padding: 0; border-left: 1px solid var(--mist); }
+.timeline li { position: relative; padding: 0 0 2.4rem 2.2rem; }
+.timeline li:last-child { padding-bottom: 0; }
+.timeline li::before {
+  content: ""; position: absolute; left: -6px; top: .55rem; width: 11px; height: 11px; border-radius: 50%;
+  background: var(--storm); border: 1px solid var(--mist);
+}
+.timeline li[data-status="live"]::before { background: var(--fire); border-color: var(--fire); box-shadow: 0 0 14px rgba(232, 145, 58, .7); }
+.timeline li[data-status="next"]::before { border-color: var(--flash); }
+.v-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem 1rem; }
+.v-num { font: 500 1.05rem/1 var(--display); color: var(--stone-dim); font-variant-numeric: lining-nums; min-width: 2.2rem; }
+.v-title { font: 500 1.55rem/1.2 var(--display); color: var(--text); margin: 0; }
+.v-status { font-size: .8125rem; font-weight: 500; color: var(--stone-dim); }
+.timeline li[data-status="live"] .v-status { color: var(--fire); }
+.timeline li[data-status="next"] .v-status { color: var(--flash); }
+.timeline li[data-status="planned"] .v-title { color: var(--stone); }
+.v-desc { margin: .45rem 0 0; color: var(--stone-dim); max-width: 34rem; }
+.v-link { display: inline-block; margin-top: .7rem; font-weight: 600; color: var(--fire); text-underline-offset: .25em; }
+
+/* Controls + footer */
+.controls { background: var(--storm-deep); }
+.controls-inner { max-width: 52rem; margin: 0 auto; }
+.keys { display: grid; grid-template-columns: auto 1fr; gap: .7rem 1.5rem; margin: 2rem 0 0; }
+.keys dt { font-weight: 600; color: var(--text); }
+.keys dd { margin: 0; color: var(--stone-dim); }
+kbd {
+  display: inline-block; min-width: 1.6rem; text-align: center; padding: .05rem .4rem;
+  border: 1px solid var(--mist); border-bottom-width: 2px; border-radius: 4px; font: 600 .875rem var(--body); color: var(--text);
+}
+footer { padding: 3rem var(--gutter) calc(3rem + env(safe-area-inset-bottom, 0px)); color: var(--stone-dim); font-size: .9375rem; }
+footer .inner { max-width: 78rem; margin: 0 auto; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 1rem; }
+
+@media (max-width: 860px) {
+  .layer { grid-template-columns: 1fr; }
+  .layer:nth-child(odd of .layer) figure { order: 0; }
+  .steps { grid-template-columns: 1fr 1fr; row-gap: 2.5rem; }
+}
+@media (max-width: 520px) {
+  .steps { grid-template-columns: 1fr; }
+  .hero h1 span { padding-left: 1rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .hero .flash { animation: none; }
+  html { scroll-behavior: auto; }
+}
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <picture><img src="assets/hero-night.jpg" alt="The ruined temple at night in the rain, two braziers burning before the colonnade" fetchpriority="high"></picture>
+  <div class="flash" aria-hidden="true"><img src="assets/hero-lightning.jpg" alt=""></div>
+  <div class="hero-text">
+    <h1>Temple of<span>the Storm</span></h1>
+    <p>Ancient ruins in a night storm, built in Blender and brought to life in your browser. Boulders tumble from the hill, lightning splits the sky, and the temple takes the blows.</p>
+    <div class="actions">
+      <a class="btn" id="cta" href="v00-base/">Enter the storm</a>
+      <a class="link-quiet" href="#versions">See how it evolves</a>
+    </div>
+  </div>
+</header>
+
+<main>
+  <section class="concept" aria-labelledby="concept-title">
+    <div class="concept-intro">
+      <h2 id="concept-title">Two tools, one scene</h2>
+      <p class="lede">What is slow to compute is prepared in Blender ahead of time. What has to react to you is computed live in the browser. The scene is the meeting point of the two.</p>
+    </div>
+
+    <div class="layer">
+      <figure>
+        <img src="assets/colonnade.jpg" alt="Fluted columns of the temple, lit warm by fire, with darker joints between the stacked drums" loading="lazy">
+        <figcaption>Baked shadows settle into every joint between the drums.</figcaption>
+      </figure>
+      <div>
+        <h3>Prepared in Blender</h3>
+        <p>The valley, the temple and its 190 stones are generated by a script, then Blender bakes how light gets trapped in corners and joints. That work takes seconds there, and would cost far too much to redo sixty times a second in a browser.</p>
+      </div>
+    </div>
+
+    <div class="layer">
+      <figure>
+        <img src="assets/impact.jpg" alt="A boulder bursting into fragments against a stone terrace wall in a cloud of dust" loading="lazy">
+        <figcaption>A boulder shatters on the terrace wall.</figcaption>
+      </figure>
+      <div>
+        <h3>Alive in the browser</h3>
+        <p>Every drum, block and beam is a physical object. Boulders roll down the gully, dig craters into the ground, and break apart on impact. Drop your own with a double-click, or call down lightning on the temple.</p>
+      </div>
+    </div>
+
+    <div class="layer">
+      <figure>
+        <img src="assets/braziers.jpg" alt="Embers rising from a brazier in front of the colonnade, rain falling across the scene" loading="lazy">
+        <figcaption>Embers drift on the wind as the rain falls.</figcaption>
+      </figure>
+      <div>
+        <h3>Shaped by the storm</h3>
+        <p>Rain, wind, mist, fire and thunder are what make the place feel inhabited. They are also where most of the upcoming work goes: real lightning, rain that catches the firelight, and stone that looks wet.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="pipeline" aria-labelledby="pipeline-title">
+    <div class="pipeline-inner">
+      <h2 id="pipeline-title">From script to storm</h2>
+      <p class="lede">Each version is rebuilt the same way, so any step can be revisited.</p>
+      <ol class="steps">
+        <li><h3>Describe</h3><p>A Python script lays out the terrain and every stone of the ruins.</p></li>
+        <li><h3>Build and bake</h3><p>Blender builds the scene and bakes its lighting into it.</p></li>
+        <li><h3>Package</h3><p>The scene is exported and sealed into a single web page.</p></li>
+        <li><h3>Play</h3><p>three.js renders it and Rapier runs the physics, live, in your browser.</p></li>
+      </ol>
+    </div>
+  </section>
+
+  <section class="versions" id="versions" aria-labelledby="versions-title">
+    <div class="versions-inner">
+      <h2 id="versions-title">One improvement at a time</h2>
+      <p class="lede">The scene improves in nine steps. Each one is kept as its own version, so you can open any of them and compare it with the one before.</p>
+      <ol class="timeline" id="timeline"></ol>
+    </div>
+  </section>
+
+  <section class="controls" aria-labelledby="controls-title">
+    <div class="controls-inner">
+      <h2 id="controls-title">Inside the scene</h2>
+      <p class="lede">Each version opens with a short flythrough, then hands you the camera. You need a recent desktop browser and an internet connection.</p>
+      <dl class="keys">
+        <dt>Drag, scroll</dt><dd>Orbit around the temple and zoom</dd>
+        <dt>Double-click</dt><dd>Drop a boulder from the sky</dd>
+        <dt><kbd>B</kbd></dt><dd>Release boulders from the hilltop</dd>
+        <dt><kbd>L</kbd></dt><dd>Call a lightning strike</dd>
+        <dt><kbd>T</kbd></dt><dd>Strike the temple</dd>
+        <dt><kbd>R</kbd></dt><dd>Restore the ruins</dd>
+        <dt><kbd>Esc</kbd></dt><dd>Skip the flythrough</dd>
+      </dl>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="inner">
+    <span>Temple of the Storm. Built with Blender, three.js and Rapier.</span>
+    <a class="link-quiet" href="https://github.com/mrnicoco/temple-storm">Source on GitHub</a>
+  </div>
+</footer>
+
+<!-- Versions: update one entry per phase. status = live | next | planned -->
+<script type="application/json" id="versions-data">
+[
+  { "id": "v00-base", "num": "00", "title": "The base scene", "status": "live",
+    "desc": "The temple, its physics and the storm as they stand today: craters, shattering boulders, braziers, synthesized sound and lightning that hits the temple." },
+  { "id": "v01-webgpu", "num": "01", "title": "A new graphics engine", "status": "next",
+    "desc": "Moving to WebGPU so dust, gravel and sparks can be counted in tens of thousands." },
+  { "id": "v02-stone", "num": "02", "title": "Granite you could touch", "status": "planned",
+    "desc": "Stone made of crystals, worn at the edges and dirty in the hollows." },
+  { "id": "v03-ground", "num": "03", "title": "Living ground", "status": "planned",
+    "desc": "Grass, earth, mud and rock, each where nature would put them." },
+  { "id": "v04-baked-light", "num": "04", "title": "Light that bounces", "status": "planned",
+    "desc": "The warm glow of the fire spreading across floors and columns." },
+  { "id": "v05-living-lights", "num": "05", "title": "Fire that breathes", "status": "planned",
+    "desc": "Flames that flicker, move their shadows and shift in color." },
+  { "id": "v06-lightning", "num": "06", "title": "Real lightning", "status": "planned",
+    "desc": "Branching leaders, blinding return strokes and stone that bursts where it is hit." },
+  { "id": "v07-atmosphere", "num": "07", "title": "Rain you can feel", "status": "planned",
+    "desc": "Light shafts in the mist, rain lit by the fire, puddles and wet stone." },
+  { "id": "v08-fracture", "num": "08", "title": "Rocks that truly break", "status": "planned",
+    "desc": "Boulders splitting along real fracture lines, at the moment of impact." },
+  { "id": "v09-impacts-grass", "num": "09", "title": "Scars and grass", "status": "planned",
+    "desc": "A temple that endures and keeps its scars, in a field of wind-blown grass." }
+]
+</script>
+<script>
+(() => {
+  const data = JSON.parse(document.getElementById('versions-data').textContent);
+  const labels = { live: 'Available', next: 'In progress', planned: 'Planned' };
+  const list = document.getElementById('timeline');
+  for (const v of data) {
+    const li = document.createElement('li');
+    li.dataset.status = v.status;
+    const head = document.createElement('div'); head.className = 'v-head';
+    const num = document.createElement('span'); num.className = 'v-num'; num.textContent = v.num;
+    const title = document.createElement('h3'); title.className = 'v-title'; title.textContent = v.title;
+    const status = document.createElement('span'); status.className = 'v-status'; status.textContent = labels[v.status] || '';
+    head.append(num, title, status);
+    const desc = document.createElement('p'); desc.className = 'v-desc'; desc.textContent = v.desc;
+    li.append(head, desc);
+    if (v.status === 'live') {
+      const a = document.createElement('a'); a.className = 'v-link'; a.href = v.id + '/';
+      a.textContent = 'Open version ' + v.num;
+      li.append(a);
+    }
+    list.append(li);
+  }
+  const latest = data.filter(v => v.status === 'live').pop();
+  if (latest) document.getElementById('cta').href = latest.id + '/';
+})();
+</script>
+</body>
+</html>
