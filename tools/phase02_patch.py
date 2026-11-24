@@ -10,7 +10,7 @@ rep = lambda old, new: E.append(("rep", old, new))
 # ---------------------------------------------------------------- imports, data placeholders, demo modes
 rep("  textureLoad, pass, renderOutput, convertToTexture, screenUV, mx_fractal_noise_float, cameraViewMatrix, varying,",
     "  textureLoad, pass, renderOutput, convertToTexture, screenUV, mx_fractal_noise_float, cameraViewMatrix, varying,\n"
-    "  texture, triplanarTextures, bumpMap, vertexColor, normalLocal, abs, length, mx_noise_float,")
+    "  texture, triplanarTextures, bumpMap, vertexColor, normalLocal, abs, length, mx_noise_float, normalView,")
 rep("const DATA = { glb: '__GLB__' };",
     "const DATA = { glb: '__GLB__', granite: '__TEX_GRANITE__', graniteRH: '__TEX_GRANITE_RH__' };")
 rep("const DEMO = PARAMS.has('demo');",
@@ -38,6 +38,17 @@ rep("  const stoneMat = new THREE.MeshStandardMaterial({ map: stoneMap, bumpMap:
     t => { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 8; t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace; res(t); }, undefined, rej));
   const [graniteTex, graniteRHTex] = await Promise.all([loadTex(DATA.granite, 'granite_color.jpg', true), loadTex(DATA.graniteRH, 'granite_rh.jpg', false)]);
   const GRANITE_TILE = 0.45;                      // metres per texture tile
+  // Bump from any height expression (textures or procedural), using screen-space slopes.
+  // Same construction as three's BumpMapNode (Mikkelsen, normalized surface derivatives).
+  const bumpFrom = (H, scale) => Fn(() => {
+    const dHx = H.dFdx().mul(scale), dHy = H.dFdy().mul(scale);
+    const sx = positionView.dFdx().normalize(), sy = positionView.dFdy().normalize();
+    const n = normalView;
+    const r1 = sy.cross(n), r2 = n.cross(sx);
+    const det = sx.dot(r1);
+    const grad = det.sign().mul(dHx.mul(r1).add(dHy.mul(r2)));
+    return det.abs().mul(n).sub(grad).normalize();
+  })();
   function graniteMaterial({ tint = [1, 1, 1], rock = false, tile = GRANITE_TILE } = {}) {
     const m = new THREE.MeshStandardNodeMaterial({ flatShading: rock });
     const s = float(1 / tile);
@@ -45,30 +56,44 @@ rep("  const stoneMat = new THREE.MeshStandardMaterial({ map: stoneMap, bumpMap:
     const rhS = triplanarTextures(texture(graniteRHTex), null, null, s);
     const rough = rhS.x, height = rhS.y;
     let base = mix(vec3(0.33, 0.325, 0.32), col, 0.7).mul(vec3(...tint));   // calmer contrast at viewing distance
-    let roughN = rough;
-    if (!rock) {
-      // Exact distance to the nearest edge, from each piece's own box or cylinder shape (attributes set at load).
-      const p = positionLocal, half = attribute('aHalf', 'vec3'), shape = attribute('aShape', 'float');
-      const q = half.sub(abs(p));
-      const boxEdge = q.x.add(q.y).add(q.z).sub(tmin(q.x, tmin(q.y, q.z))).sub(tmax(q.x, tmax(q.y, q.z)));
-      const cylEdge = select(abs(normalLocal.y).greaterThan(0.5), half.x.sub(length(p.xz)), half.y.sub(abs(p.y)));
-      const edgeDist = mix(boxEdge, cylEdge, shape);
-      const wear = oneMinus(smoothstep(0.0, mix(0.02, 0.085, height), edgeDist));          // chipped, irregular edges
-      const ao = vertexColor().x;                                                           // baked in Blender
-      const grime = oneMinus(smoothstep(0.25, 0.85, ao));
-      const vertical = oneMinus(abs(normalLocal.y));
-      const streak = smoothstep(0.15, 0.75, mx_noise_float(vec3(p.x.mul(2.6), p.y.mul(0.22), p.z.mul(2.6))).mul(0.5).add(0.5));
-      base = base.mul(attribute('aTint', 'vec3'));
-      base = mix(base, base.mul(1.22).add(0.025), wear.mul(0.8));                              // worn edges lighter
-      base = mix(base, base.mul(vec3(0.6, 0.57, 0.5)), grime.mul(0.75));                       // dirt in hollows and joints
-      base = base.mul(oneMinus(streak.mul(vertical).mul(0.22)));                               // rain stains on standing faces
-      base = base.mul(ao);
-      roughN = rough.add(grime.mul(0.12)).sub(wear.mul(0.06));
+    if (rock) {
+      m.colorNode = base; m.roughnessNode = rough.mul(0.2).add(0.75); m.metalnessNode = float(0);
+      m.normalNode = bumpMap(height, 1.6);
+      return m;
     }
-    m.colorNode = base;
-    m.roughnessNode = tclamp(roughN, 0.25, 0.95);
+    // Exact distance to the nearest edge, from each piece's own box or cylinder shape (attributes set at load).
+    const p = positionLocal, half = attribute('aHalf', 'vec3'), shape = attribute('aShape', 'float');
+    const q = half.sub(abs(p));
+    const boxEdge = q.x.add(q.y).add(q.z).sub(tmin(q.x, tmin(q.y, q.z))).sub(tmax(q.x, tmax(q.y, q.z)));
+    const cylEdge = select(abs(normalLocal.y).greaterThan(0.5), half.x.sub(length(p.xz)), half.y.sub(abs(p.y)));
+    const edgeDist = mix(boxEdge, cylEdge, shape);
+    const wear = oneMinus(smoothstep(0.0, mix(0.02, 0.085, height), edgeDist));
+    const ao = vertexColor().x;                                               // baked in Blender
+    const grime = oneMinus(smoothstep(0.25, 0.85, ao));
+    const vertical = oneMinus(abs(normalLocal.y));
+    const up = smoothstep(-0.2, 0.8, normalLocal.y);
+    // relief: crystal grain + the same texture 7x larger (pitting, erosion hollows) + scattered pits
+    const coarse = triplanarTextures(texture(graniteRHTex), null, null, s.mul(0.14)).y;
+    const pits = smoothstep(0.58, 0.86, mx_noise_float(p.mul(9.0)).mul(0.5).add(0.5));
+    const relief = height.mul(0.55).add(coarse.mul(1.3)).sub(pits.mul(0.9));
+    // weathering: warm patina, lichen, orange crustose spots, runoff streaks
+    const patina = mx_fractal_noise_float(p.mul(0.7), 3, 2.0, 0.5).mul(0.5).add(0.5);
+    const lichenN = mx_fractal_noise_float(p.mul(3.2).add(vec3(7.1, 3.3, 1.9)), 5, 2.2, 0.6).mul(0.5).add(0.5);
+    const lichen = smoothstep(0.62, 0.7, lichenN.add(up.mul(0.1)).add(grime.mul(0.05)));        // small, ragged colonies
+    const crust = smoothstep(0.74, 0.82, mx_noise_float(p.mul(14.0).add(2.0)).mul(0.5).add(0.5)).mul(up);
+    const runoff = smoothstep(0.25, 0.8, mx_noise_float(vec3(p.x.mul(3.0), p.y.mul(0.18), p.z.mul(3.0))).mul(0.5).add(0.5))
+      .mul(vertical).mul(smoothstep(-0.2, 0.9, p.y.div(half.y.add(0.001))));
+    base = base.mul(attribute('aTint', 'vec3'));
+    base = base.mul(mix(vec3(0.86, 0.85, 0.82), vec3(1.07, 1.0, 0.88), patina));
+    base = mix(base, base.mul(1.18).add(0.02), wear.mul(0.7));
+    base = mix(base, base.mul(vec3(0.6, 0.57, 0.5)), grime.mul(0.75));
+    base = base.mul(oneMinus(runoff.mul(0.45)));
+    base = mix(base, vec3(0.36, 0.38, 0.3), lichen.mul(0.6));                                 // pale grey-green, lighter than the stone
+    base = mix(base, vec3(0.42, 0.27, 0.08), crust.mul(0.6));
+    m.colorNode = base.mul(ao);
+    m.roughnessNode = tclamp(float(0.8).add(rough.mul(0.12)).add(grime.mul(0.06)).add(lichen.mul(0.05)).sub(wear.mul(0.04)), 0.7, 0.98);
     m.metalnessNode = float(0);
-    m.normalNode = bumpMap(height, rock ? 1.6 : 1.1);
+    m.normalNode = bumpFrom(relief, 1.2);
     return m;
   }
   const stoneMat = graniteMaterial();
