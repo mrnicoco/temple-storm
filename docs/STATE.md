@@ -7,7 +7,7 @@ Short, living status of the project. Update it every time a phase starts or clos
 | | |
 |---|---|
 | Latest validated version | `v02-stone` (tag), folder `~/blender_bake_demo/temple_storm/v02_stone/` |
-| Phase in progress | None |
+| Phase in progress | Phase 3 — Ground (`v03-ground`), branch `phase/03-ground` |
 | Next phase | Phase 3 — Ground (`v03-ground`) |
 | Open decisions for the next phase | To be asked at the start of Phase 3 |
 | Public site | https://temple-storm.pages.dev (Cloudflare Pages project `temple-storm`, deployed from `site/` by `.github/workflows/deploy.yml`) |
