@@ -1,0 +1,79 @@
+name: Deploy site to Cloudflare Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "site/**"
+      - ".github/workflows/deploy.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloudflare-pages
+  cancel-in-progress: true
+
+env:
+  PROJECT_NAME: temple-storm
+  WRANGLER: wrangler@4.159.0
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Check site files
+        run: |
+          test -f site/index.html || { echo "::error::site/index.html is missing"; exit 1; }
+          # Cloudflare Pages rejects files over 25 MiB
+          big=$(find site -type f -size +25M)
+          if [ -n "$big" ]; then echo "::error::Files over 25 MiB: $big"; exit 1; fi
+          find site -type f | sort
+
+      - name: Resolve Cloudflare account
+        env:
+          ACCOUNT_ID_SECRET: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -n "$ACCOUNT_ID_SECRET" ]; then
+            echo "CLOUDFLARE_ACCOUNT_ID=$ACCOUNT_ID_SECRET" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          resp=$(curl -fsS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "https://api.cloudflare.com/client/v4/accounts?per_page=5")
+          count=$(echo "$resp" | jq '.result | length')
+          id=$(echo "$resp" | jq -r '.result[0].id // empty')
+          if [ -z "$id" ]; then
+            echo "::error::The token cannot list any Cloudflare account. Add a CLOUDFLARE_ACCOUNT_ID secret, or give the token account read access."
+            exit 1
+          fi
+          if [ "$count" -gt 1 ]; then
+            echo "::warning::The token sees $count accounts; using the first. Add a CLOUDFLARE_ACCOUNT_ID secret to choose explicitly."
+          fi
+          echo "CLOUDFLARE_ACCOUNT_ID=$id" >> "$GITHUB_ENV"
+
+      - name: Create the Pages project if needed
+        run: |
+          if npx --yes "$WRANGLER" pages project list 2>/dev/null | grep -qw "$PROJECT_NAME"; then
+            echo "Project $PROJECT_NAME already exists"
+          else
+            npx --yes "$WRANGLER" pages project create "$PROJECT_NAME" --production-branch main
+          fi
+
+      - name: Deploy
+        id: deploy
+        run: |
+          npx --yes "$WRANGLER" pages deploy site --project-name "$PROJECT_NAME" --branch main --commit-hash "$GITHUB_SHA" --commit-message "${GITHUB_SHA::7}" | tee deploy.log
+          url=$(grep -Eo 'https://[a-zA-Z0-9.-]+\.pages\.dev' deploy.log | tail -1)
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "### Deployed to Cloudflare Pages" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "- This deployment: $url" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Production: https://$PROJECT_NAME.pages.dev" >> "$GITHUB_STEP_SUMMARY"
