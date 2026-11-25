@@ -1,4 +1,4 @@
-"""Limestone cliffs and outcrops (Phase 3).
+"""Limestone cliffs and outcrops (Phase 3): stacked strata slabs.
 
 make_all(scene, mat) places Cliff_NN objects where the rock mask and slope are strongest (away from the
 temple, the gateway, the boulder path and the terrace wall): the 3 strongest sites become tall cliffs
@@ -37,66 +37,87 @@ def _sites(rnd, max_sites=14, n_tall=3):
     return sites, Hc
 
 
+def _sstep(a, b, x):
+    x = min(1.0, max(0.0, (x - a) / (b - a))); return x * x * (3 - 2 * x)
+
+
+def _slab(V, F, C, L, Dl, t, M, sd, cell):
+    """Append one eroded slab (box L x Dl x t, centred) transformed by M to the vertex/face/cavity lists."""
+    from layout import box_mesh
+    vs, fs = box_mesh(L, Dl, t, cell=cell)
+    bm = bmesh.new(); bv = [bm.verts.new(v) for v in vs]
+    for f in fs: bm.faces.new([bv[i] for i in f])
+    bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-4); bm.normal_update(); bm.verts.index_update()
+    half = Vector((L / 2, Dl / 2, t / 2)); R = min(0.3, t * 0.35); chip_max = min(0.35, t * 0.4)
+    off = len(V)
+    for v in bm.verts:
+        p, n = v.co, v.normal
+        q = sorted((half.x - abs(p.x), half.y - abs(p.y), half.z - abs(p.z))); edge = q[1]
+        d = R * (1 - edge / R) ** 2 if edge < R else 0.0                                    # rounded edges
+        chip = _sstep(0.2, 0.4, noise.noise(p * 1.6 + sd)) * (1 - _sstep(0.0, 0.45, edge)) * chip_max
+        d += chip                                                                              # chipped edges and corners
+        d += (noise.fractal(p * 1.2 + sd, 1.0, 2.0, 3) * 0.5 + 0.5) * 0.06 + (noise.noise(p * 7.0 + sd) * 0.5 + 0.5) * 0.02
+        if n.y < -0.5: d += (noise.fractal(p * 0.5 + sd, 1.0, 2.0, 3) * 0.5 + 0.5) * 0.15  # rougher exposed front
+        V.append(tuple(M @ (p - n * d))); C.append(min(1.0, chip / 0.2))
+    for f in bm.faces: F.append([off + v.index for v in f.verts])
+    bm.free()
+
+
 def _cliff(name, site, Hc, rnd, seed):
+    from mathutils import Matrix, Euler
     tall = site["tall"]
     W = rnd.uniform(14, 24) if tall else rnd.uniform(4, 9)
     Hh = rnd.uniform(8, 18) if tall else rnd.uniform(2, 5)
     D = rnd.uniform(4, 7) if tall else rnd.uniform(2, 3.5)
     bury = 1.5 if tall else 0.7
-    Ht = Hh + bury
-    from layout import box_mesh                            # a real grid on every face, welded into one closed mesh
-    vs, fs = box_mesh(W, D, Ht, cell=0.3 if tall else 0.18)
-    bm = bmesh.new(); bv = [bm.verts.new(v) for v in vs]
-    for f in fs: bm.faces.new([bv[i] for i in f])
-    bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-4); bm.normal_update()
+    cell = 0.3 if tall else 0.16
     sd = Vector((seed * 1.7, seed * 0.3, seed * 2.9))
-    bounds, insets, z = [0.0], [], 0.0                     # bedding layers: thickness, set-back
-    while z < Ht:
-        z += rnd.uniform(0.8, 2.2) * (1.0 if tall else 0.5); bounds.append(z)
-        insets.append(rnd.uniform(0.0, 0.8 if tall else 0.35))
-    lean, taper = rnd.uniform(0.03, 0.08), rnd.uniform(0.1, 0.25)
-    drop_amp = (0.35 if tall else 0.25) * Hh
-    joints = [(rnd.uniform(-W / 3, W / 3), rnd.uniform(0.4, 1.0) * (1.0 if tall else 0.45), rnd.uniform(0.12, 0.25), rnd.uniform(-0.35, 0.35)) for _ in range(rnd.randint(1, 3))]
-    hx, hy = W / 2, D / 2
-    big = 0.8 if tall else 0.3
-    moves = []
-    for v in bm.verts:
-        p, n = v.co.copy(), v.normal.copy()
-        zb = p.z + Ht / 2
-        # silhouette: uneven top (columns compressed), narrower towards the top; the buried foot is untouched
-        u = min(1.0, max(0.0, p.x / W + 0.5))                                                   # rises out of the slope and sinks back
-        prof = math.sin(math.pi * u) ** 0.6 * (0.7 + 0.3 * (noise.fractal(Vector((p.x * 0.18, 0.0, 0.0)) + sd, 1.0, 2.0, 3) * 0.5 + 0.5))
-        drop = Hh * (1.0 - prof)
-        zf = bury + (zb - bury) * (1.0 - drop / Hh) if zb > bury else zb
-        sx = 1.0 - taper * max(0.0, zf - bury) / Hh
-        # outward horizontal direction: gradient of a rounded rectangle, continuous across edges (no rims)
-        hn = Vector(((p.x / hx) ** 3 / hx, (p.y / hy) ** 3 / hy, 0.0))
-        hn = hn.normalized() if hn.length > 1e-6 else Vector((0.0, -1.0, 0.0))
-        wall = 1.0 - min(1.0, max(0.0, (n.z - 0.4) / 0.4))  # 1 on the walls, 0 on the top
-        zn = zf + noise.noise(p * 0.6 + sd) * 0.25
-        L = min(len(insets) - 1, max(0, int(np.searchsorted(bounds, zn)) - 1))
-        d = insets[L] * (0.6 + 0.8 * (noise.noise(Vector((p.x * 0.35, L * 3.1, 0.0)) + sd) * 0.5 + 0.5)) + lean * zf
-        gap = min(abs(zn - bounds[L]), abs(bounds[min(L + 1, len(bounds) - 1)] - zn))
-        e = math.exp(-(gap / 0.1) ** 2); d += (0.2 if tall else 0.1) * e; cav = 0.45 * e      # bedding grooves
-        side = abs(hn.y) < abs(hn.x); along = p.y if side else p.x                               # joints cut every wall
-        for jx, jd, jw, slant in joints:                                                         # few, slanted joints
-            dist = abs(along - jx * (hy / hx if side else 1.0) - slant * zf + 0.3 * noise.noise(p * 0.5 + sd))
-            if dist < jw:
-                k = (1 - dist / jw) ** 0.5; d += jd * k; cav = max(cav, k)
-        d += (noise.fractal(p * 0.25 + sd, 1.0, 2.0, 3) * 0.5 + 0.5) * big + (noise.fractal(p * 0.9 + sd, 1.0, 2.0, 4) * 0.5 + 0.5) * 0.2 + (noise.noise(p * 6.0 + sd) * 0.5 + 0.5) * 0.04
-        dtop = (noise.fractal(p * 0.4 + sd, 1.0, 2.0, 3) * 0.5 + 0.5) * (0.6 if tall else 0.3)
-        new = Vector((p.x * sx, p.y, zf - Ht / 2)) - hn * (d * wall) - Vector((0.0, 0.0, dtop * (1.0 - wall)))
-        moves.append((v, new, min(1.0, cav * wall)))
-    for v, new, c in moves: v.co = new
-    me = bpy.data.meshes.new(name); bm.to_mesh(me); bm.free()
+    lean = rnd.uniform(0.03, 0.08)
+    def prof(x):                                                       # height above the cliff's foot along its width
+        u = min(1.0, max(0.0, x / W + 0.5 + 0.12 * noise.noise(Vector((x * 0.1, 3.0, 0.0)) + sd)))   # asymmetric
+        plateau = _sstep(0.0, 0.3, u) * _sstep(1.0, 0.7, u)                                         # broad, ragged top
+        return bury + Hh * plateau * (0.55 + 0.45 * (noise.fractal(Vector((x * 0.22, 0.0, 0.0)) + sd, 1.0, 2.0, 3) * 0.5 + 0.5))
+    V, F, C = [], [], []
+    xs = [-W / 2 + W * i / 80 for i in range(81)]
+    z, layer = 0.0, 0
+    while True:
+        tk = rnd.uniform(0.6, 1.8) if tall else rnd.uniform(0.3, 0.8)
+        inside = [prof(x) >= z + tk * 0.6 for x in xs]
+        runs, start = [], None
+        for x, ok in zip(xs + [None], inside + [False]):
+            if ok and start is None: start = x
+            if not ok and start is not None: runs.append((start, prev)); start = None
+            prev = x
+        runs = [r for r in runs if r[1] - r[0] > 0.6]
+        if not runs: break
+        for a0, a1 in runs:                                            # split each layer into blocks (joints)
+            x = a0
+            while x < a1 - 0.3:
+                seg = rnd.uniform(4.0, 12.0) * (1.0 if tall else 0.4)
+                b1 = min(a1, x + seg); gap = rnd.uniform(0.03, 0.15) if rnd.random() < 0.6 else 0.0   # some beds run on
+                Lb = b1 - x - gap
+                if Lb > 0.4:
+                    setback = rnd.uniform(-0.6, 1.0) * (1.0 if tall else 0.5) + lean * z    # ledges and overhangs
+                    Dl = D + rnd.uniform(-0.5, 0.5)
+                    M = Matrix.Translation(((x + b1 - gap) / 2, -D / 2 + setback + Dl / 2, z + tk / 2 + rnd.uniform(-0.08, 0.08))) @ \
+                        Euler((rnd.uniform(-0.03, 0.03), rnd.uniform(-0.03, 0.03), rnd.uniform(-0.04, 0.04))).to_matrix().to_4x4()
+                    _slab(V, F, C, Lb, Dl, tk * rnd.uniform(0.75, 1.0), M, sd + Vector((layer * 3.3, x, 0.0)), cell)
+                x = b1
+        z += tk + rnd.uniform(-0.02, 0.03); layer += 1
+    for k in range(rnd.randint(2, 5) if tall else rnd.randint(0, 2)):  # fallen blocks in the scree at the foot
+        Lb, tk = rnd.uniform(1.0, 3.0) * (1.0 if tall else 0.5), rnd.uniform(0.4, 1.2) * (1.0 if tall else 0.5)
+        M = Matrix.Translation((rnd.uniform(-W / 2.5, W / 2.5), -D / 2 - rnd.uniform(0.8, 3.5), bury - tk * 0.3)) @ \
+            Euler((rnd.uniform(-0.5, 0.5), rnd.uniform(-0.5, 0.5), rnd.uniform(0, 6.28))).to_matrix().to_4x4()
+        _slab(V, F, C, Lb, Lb * rnd.uniform(0.5, 1.0), tk, M, sd + Vector((99.0 + k, 0.0, 0.0)), cell)
+    me = bpy.data.meshes.new(name); me.from_pydata(V, [], F); me.update()
     a = me.color_attributes.new("Cav", 'FLOAT_COLOR', 'POINT')
-    for i, (v, new, c) in enumerate(moves): a.data[i].color = (c, c, c, 1.0)
-    rz = math.atan2(site["down"].x, -site["down"].y)         # local -Y (front) turned downslope
-    back = -site["down"] * (D * 0.25)                          # pushed back into the hill
+    for i, c in enumerate(C): a.data[i].color = (c, c, c, 1.0)
+    rz = math.atan2(site["down"].x, -site["down"].y)                 # local -Y (front) turned downslope
+    back = -site["down"] * (D * 0.25)                                  # pushed back into the hill
     cx, cy = site["x"] + back.x, site["y"] + back.y
     pts = [(cx + u * math.cos(rz) * W / 2 - w * math.sin(rz) * D / 2, cy + u * math.sin(rz) * W / 2 + w * math.cos(rz) * D / 2) for u in (-1, 0, 1) for w in (-1, 0, 1)]
     hmin = min(float(gm.sample(Hc, np.array([[x]]), np.array([[y]]))[0, 0]) for x, y in pts)
-    return me, (cx, cy, hmin - bury + Ht / 2), rz, {"tall": tall, "W": round(W, 1), "H": round(Hh, 1)}
+    return me, (cx, cy, hmin - bury), rz, {"tall": tall, "W": round(W, 1), "H": round(Hh, 1), "layers": layer}
 
 
 def make_all(scene, mat, seed=77):
