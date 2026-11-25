@@ -789,6 +789,27 @@ try {
     m.emissiveNode = mix(vec3(0.9, 0.12, 0.02), vec3(1.0, 0.45, 0.08), glow.clamp(0.0, 1.0)).mul(glow.mul(4.0));
     return m;
   }
+  // ---------------- flames (Phase 5.3): Blender fire simulation (scene/fire_sim.py) as a looping flipbook ----------------
+  const FB = await (await fetch(ASSET_BASE + 'fire_flipbook.json', { cache: 'no-cache' })).json();
+  const fbTex = await loadTex('', 'fire_flipbook.png', false);
+  fbTex.wrapS = fbTex.wrapT = THREE.ClampToEdgeWrapping; fbTex.needsUpdate = true;
+  const WIND_U = uniform(0.0);
+  function flameMaterial(flU, phase, speed) {
+    const m = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide });
+    const q = uv(), hs = flU.mul(0.35).add(0.7);                                  // a flare stretches the flames
+    const y = q.y.div(hs), x = q.x.sub(WIND_U.mul(y.mul(y)).mul(0.12));              // the wind bends the tips
+    const fr = time.mul(FB.fps * speed).add(phase), f0 = fr.floor().mod(FB.frames), f1 = f0.add(1).mod(FB.frames), w = fr.fract();
+    const tile = (f) => vec2(f.mod(FB.cols).add(x.clamp(0, 1)).div(FB.cols), float(1).sub(f.div(FB.cols).floor().add(1).sub(y.clamp(0, 1)).div(FB.rows)));
+    const s = mix(texture(fbTex, tile(f0)).xy, texture(fbTex, tile(f1)).xy, w);
+    const inside = y.lessThan(1.0).select(1.0, 0.0).mul(x.greaterThan(0.0).select(1.0, 0.0)).mul(x.lessThan(1.0).select(1.0, 0.0));
+    const tt = s.x.mul(0.85).add(s.y.mul(0.25)).mul(flU.mul(0.4).add(0.65)).clamp(0, 1);   // blackbody ramp
+    let c = mix(vec3(0, 0, 0), vec3(0.35, 0.02, 0.0), smoothstep(0.0, 0.25, tt));
+    c = mix(c, vec3(0.95, 0.25, 0.02), smoothstep(0.25, 0.5, tt));
+    c = mix(c, vec3(1.0, 0.62, 0.12), smoothstep(0.5, 0.75, tt));
+    c = mix(c, vec3(1.0, 0.82, 0.42), smoothstep(0.75, 1.0, tt));                     // golden core, not white
+    m.colorNode = c.mul(1.5).mul(inside);
+    return m;
+  }
   const braziers = [], bronzeMat = bronzeMaterial();
   const standMat = bronzeMaterial(); standMat.colorNode = standMat.colorNode.mul(BOWL_SHADE);   // the stand is under the bowl: in its penumbra
   for (const side of ['L', 'R']) {
@@ -805,7 +826,10 @@ try {
       const bres = +(PARAMS.get('bres') ?? 256), brad = +(PARAMS.get('brad') ?? 8);   // wide flames: soft shadows       // ?bres= ?brad= to compare softness
       light.castShadow = true; light.shadow.mapSize.set(bres, bres); light.shadow.bias = -0.002; light.shadow.radius = brad;
       light.shadow.camera.near = 0.2; light.shadow.camera.far = 30; }
-    braziers.push({ x, y: y + 1.38, z, light, coalU, bowl: BOWL[bi], lightBase: light.position.clone(), seed: Math.random() * 100, flare: 0, fl: 1 });
+    const flameU = uniform(1.0), flames = [[1.0, 0, 1.0], [0.82, FB.frames / 2, 0.9]].map(([k, ph, sp]) => {   // two billboards, half a loop apart
+      const fm = new THREE.Mesh(new THREE.PlaneGeometry(1.6 * k, 2.4 * k), flameMaterial(flameU, ph, sp));
+      fm.position.set(x, y + 1.16 + 1.2 * k, z); fm.renderOrder = 3; scene.add(fm); return fm; });   // sim base on the coal bed
+    braziers.push({ x, y: y + 1.38, z, light, coalU, flameU, flames, bowl: BOWL[bi], lightBase: light.position.clone(), seed: Math.random() * 100, flare: 0, fl: 1 });
   }
   let braziersOn = true;
   // ---------------- living fire (Phase 5): one signal per brazier drives its light (intensity, colour, position), flames,
@@ -1364,9 +1388,11 @@ try {
           b.lightBase.z + (vnoise3(time * 2.3, b.seed, 6) - 0.5) * 0.12);
       } else { b.light.color.copy(COL_V04); b.light.position.copy(b.lightBase); }
       b.bowl.src.value.set(b.x, b.y + 0.42 + b.flare * 0.2, b.z); b.bowl.rs.value = 0.26 + b.flare * 0.15;   // the flame body follows the fire
+      for (const fm of b.flames) { fm.visible = braziersOn && livingFire; fm.rotation.y = Math.atan2(camera.position.x - b.x, camera.position.z - b.z); }
+      b.flameU.value = fl; WIND_U.value = clamp(wind.x * 0.25, -1.5, 1.5);
       if (!braziersOn) { b.coalU.value = 0.06; continue; }                            // embers barely glowing
       b.coalU.value = fl;                                                             // coals glow with the fire
-      for (let i = 0, nf = Math.max(1, Math.round((DENS > 1 ? 10 : 4) * (livingFire ? fl : 1))); i < nf; i++) {
+      for (let i = 0, nf = livingFire ? 0 : (DENS > 1 ? 10 : 4); i < nf; i++) {         // particle flames only in the v04 comparison
         const k = rand(0.6, 1.3) * (livingFire ? 0.75 + 0.25 * fl : 1);
         fire.emit(b.x + rand(-0.28, 0.28), b.y, b.z + rand(-0.28, 0.28), rand(-0.2, 0.2), rand(1.2, 2.4), rand(-0.2, 0.2), rand(0.35, 0.7), rand(0.45, 0.75), 0.08, 2.3 * k, 0.8 * k, 0.18 * k, 0.5);
       }
