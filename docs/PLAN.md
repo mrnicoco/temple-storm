@@ -42,7 +42,7 @@ These rules connect Blender and the viewer. Any phase that changes one of them m
 
 **Coordinates.** Blender is Z-up; the glTF export converts to Y-up. A Blender point `(x, y, z)` becomes `(x, z, −y)` in three.js. The hill rises toward Blender +Y, which is three.js −Z. The temple is centered on the origin, platform top at height 1.2 m.
 
-**Terrain.** A 161 × 161 vertex grid over 130 m (step 0.8125 m), exported as a single mesh named `Terrain` with exactly 25,921 vertices. The viewer rebuilds a height grid by snapping each vertex to `(x + 65) / step`, `(z + 65) / step`, so the vertex count and extent must not change without updating `T_SIZE` and `T_N` in the viewer.
+**Terrain.** Since Phase 3 a 641 x 641 vertex grid over 130 m (step 0.203125 m, exactly 4x the 161 x 161 physics grid), exported as a single mesh named `Terrain` with exactly 410,881 vertices. The viewer indexes every vertex by its fine-grid cell (`T_FN`) and feeds every 4th vertex in each direction to the physics height grid (`T_N` = 161); both grids are checked complete after loading. The height comes from `layout.height` plus the sculpting and the simulated talus in `terrain_fine.py`; the escarpment is defined by `layout.escarpment`.
 
 **Object naming** (the viewer decides physics from the name prefix):
 
@@ -61,9 +61,9 @@ Every object's origin is the center of its geometry; scale is applied in the mes
 
 **GLB export** (Blender 5.3 option names; since Phase 2 add `export_draco_mesh_compression_enable=True`, level 6, position/normal/colour quantization 16/10/10): `export_format='GLB'`, `use_selection=True`, `use_active_scene=True`, `export_materials='NONE'`, `export_normals=True`, `export_yup=True`, `export_apply=True`, `export_vertex_color='ACTIVE'`, `export_active_vertex_color_when_no_material=True`. Before exporting, deselect objects in every scene: selection is per view layer, and objects selected in other scenes are otherwise included.
 
-**Vertex colors.** `COLOR_0`, exported as normalized unsigned short RGBA. Terrain = base color × AO, ruin pieces = AO in all channels, with AO floored at 0.15; boulders multiply in their carved depth (attribute `Cav`, removed after baking). Edge wear is computed in the shader from each stone's shape, so the channels were not repurposed.
+**Vertex colors.** `COLOR_0`, exported as normalized unsigned short RGBA. Terrain = base color × AO with alpha = AO alone (read by the Phase 3 ground shader), ruin pieces = AO in all channels, with AO floored at 0.15; boulders multiply in their carved depth (attribute `Cav`, removed after baking). Edge wear is computed in the shader from each stone's shape, so the channels were not repurposed.
 
-**Textures** (embedded by `tools/embed_glb.py`, placeholders `__TEX_*__`): `granite_color.jpg`, `granite_rh.jpg` (R roughness, G height), `weather.jpg` (R patina, G lichen, B pits/spots), `limestone_color.jpg`, `limestone_rh.jpg`. Colour textures must be saved with the Standard view transform.
+**Textures** (embedded by `tools/embed_glb.py`, placeholders `__TEX_*__`): `granite_color.jpg`, `granite_rh.jpg` (R roughness, G height), `weather.jpg` (R patina, G lichen, B pits/spots), `limestone_color.jpg`, `limestone_rh.jpg`. Colour textures must be saved with the Standard view transform. Since Phase 3 also `grass|dirt|scree|rock_color.jpg` and `_rh.jpg`, `ground_splat.png` (RGB: dirt, scree, rock; grass is the remainder) and `ground_hollow.png` (greyscale), never with an alpha channel.
 
 **Versions.** Folder on disk `~/blender_bake_demo/temple_storm/vNN_name/` holds `temple_vNN_name.blend`, the GLB, the standalone HTML and any baked textures. The matching Git state is tagged `vNN-name`. A validated version is never modified afterwards.
 

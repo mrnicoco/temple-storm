@@ -39,6 +39,8 @@ V, F, COL = terrain()
 ter = make("Terrain", V, F, all_smooth=True)
 attr = ter.data.color_attributes.new("BaseCol", 'FLOAT_COLOR', 'POINT')
 for i, c in enumerate(COL): attr.data[i].color = (c[0], c[1], c[2], 1.0)
+import terrain_fine
+print('fine terrain', terrain_fine.refine(ter))   # Phase 3: 641 x 641, sculpted from the masks
 for p in layout():
     if p['type'] == 'box':
         v, f = box_mesh(*p['dims']); ob = make(p['name'], v, f, p['loc'], p['rot'])
@@ -50,10 +52,14 @@ for p in layout():
 import boulders
 for _b in boulders.make_all(sc): _b.data.materials.append(mat)
 
+# ---------------- limestone cliffs and outcrops (Phase 3) ----------------
+# ---------------- rock face along the escarpment (Phase 3) ----------------
+# escarpment face: continuous surface sewn into the terrain (Phase 3, step 2); cliff_face.py / cliff_scans.py kept for reference
+
 # ---------------- erosion (Phase 2) ----------------
 import erode, math
 erode.erode_all(sc.name)
-eroded = [o for o in sc.objects if o.type == 'MESH' and (o.name.startswith(("Drum_", "Block_")) or (o.name.startswith("Static_") and not o.name.startswith("Static_Step")))]
+eroded = [o for o in sc.objects if o.type == 'MESH' and (o.name.startswith(("Drum_", "Block_", "Cliff_")) or (o.name.startswith("Static_") and not o.name.startswith("Static_Step")))]
 for o in sc.objects: o.select_set(False)
 for o in eroded: o.select_set(True)
 bpy.context.view_layer.objects.active = eroded[0]
@@ -75,7 +81,7 @@ for o in objs: o.select_set(True)
 bpy.context.view_layer.objects.active = objs[0]
 bpy.ops.object.bake(type='AO', target='VERTEX_COLORS')
 
-# Combine: terrain = base color x AO, ruins = AO (floored at 0.15)
+# Combine: terrain = base color x AO (alpha = AO), ruins = AO (floored at 0.15)
 for o in objs:
     ca = o.data.color_attributes; ao = ca["AO"].data
     base = ca["BaseCol"].data if "BaseCol" in ca else None
@@ -84,7 +90,7 @@ for o in objs:
         a = 0.15 + 0.85 * ao[i].color[0]
         if cav is not None: a *= 1.0 - 0.7 * cav[i].color[0]
         if base is not None:
-            b = base[i].color; ao[i].color = (b[0] * a, b[1] * a, b[2] * a, 1.0)
+            b = base[i].color; ao[i].color = (b[0] * a, b[1] * a, b[2] * a, a)    # alpha = AO alone (Phase 3 ground shader)
         else:
             ao[i].color = (a, a, a, 1.0)
     if base is not None: ca.remove(ca["BaseCol"])

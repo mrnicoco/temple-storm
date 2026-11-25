@@ -75,7 +75,7 @@ body.free #hint{opacity:1}
     <button class="b" id="bStrike">Lightning<kbd>L</kbd></button>
     <button class="b" id="bReset">Reset ruins<kbd>R</kbd></button>
     <button class="b" id="bTemple" style="grid-column:1/-1">Strike the temple<kbd>T</kbd></button>
-    <button class="b" id="bStone">Granite (v02)<kbd>C</kbd></button>
+    <button class="b" id="bStone">Ground (v03)<kbd>C</kbd></button>
     <button class="b" id="bDensity">Dense particles<kbd>D</kbd></button>
     <button class="b" id="bPerf">Stats<kbd>P</kbd></button>
     <button class="b" id="bReplay" style="grid-column:1/-1">Replay flythrough</button>
@@ -96,7 +96,7 @@ import * as THREE from 'three/webgpu';
 import { Fn, If, uniform, float, int, vec2, vec3, vec4, ivec2, uv, time, attribute, storage, instancedArray, instanceIndex,
   positionLocal, positionView, normalize, mix, smoothstep, saturate, exp, pow, dot, floor, oneMinus, select, sin, fract,
   textureLoad, pass, renderOutput, convertToTexture, screenUV, mx_fractal_noise_float, cameraViewMatrix, varying,
-  texture, triplanarTextures, bumpMap, vertexColor, normalLocal, abs, length, mx_noise_float, normalView,
+  texture, triplanarTextures, bumpMap, normalMap, vertexColor, normalLocal, abs, length, mx_noise_float, normalView, positionWorld, normalWorld, cameraPosition,
   clamp as tclamp, max as tmax, min as tmin } from 'three/tsl';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { softParticles } from 'three/addons/tsl/utils/SoftParticles.js';
@@ -108,10 +108,13 @@ import * as RAPIER_NS from 'rapier';
 const RAPIER = RAPIER_NS.default ?? RAPIER_NS;
 const PARAMS = new URLSearchParams(location.search);
 const DEMO = PARAMS.has('demo');
-const DEMO_MODE = PARAMS.get('demo') || 'stone';            // ?demo (stone close-up) or ?demo=impact
+const DEMO_MODE = PARAMS.get('demo') || 'ground';            // ?demo (stone close-up) or ?demo=impact
 
-const DATA = { glb: '__GLB__', granite: '__TEX_GRANITE__', graniteRH: '__TEX_GRANITE_RH__', weather: '__TEX_WEATHER__', lime: '__TEX_LIME__', limeRH: '__TEX_LIME_RH__' };
+const DATA = { glb: '__GLB__', granite: '__TEX_GRANITE__', graniteRH: '__TEX_GRANITE_RH__', weather: '__TEX_WEATHER__', lime: '__TEX_LIME__', limeRH: '__TEX_LIME_RH__',
+  grass: '__TEX_GRASS__', grassRH: '__TEX_GRASS_RH__', dirt: '__TEX_DIRT__', dirtRH: '__TEX_DIRT_RH__',
+  scree: '__TEX_SCREE__', screeRH: '__TEX_SCREE_RH__', rock: '__TEX_ROCK__', rockRH: '__TEX_ROCK_RH__', splat: '__TEX_SPLAT__', hollow: '__TEX_HOLLOW__' };
 const T_SIZE = 130, T_N = 161, T_HALF = T_SIZE / 2, T_STEP = T_SIZE / (T_N - 1);
+const T_FN = 641, T_SUB = 4, T_FSTEP = T_SIZE / (T_FN - 1);   // fine render grid (Phase 3); every 4th vertex is a physics grid point
 const $ = id => document.getElementById(id);
 const setMsg = t => { $('loadmsg').textContent = t; };
 const nextFrame = () => new Promise(r => requestAnimationFrame(() => r()));
@@ -420,7 +423,7 @@ try {
   setMsg('Loading the granite…'); await nextFrame();
   const texLoader = new THREE.TextureLoader();
   const loadTex = (b64, file, srgb) => new Promise((res, rej) => texLoader.load(
-    b64.length > 64 ? 'data:image/jpeg;base64,' + b64 : (PARAMS.get('tex') || '../build/') + file,
+    b64.length > 64 ? 'data:image/' + (file.endsWith('.png') ? 'png' : 'jpeg') + ';base64,' + b64 : (PARAMS.get('tex') || '../build/') + file,
     t => { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 8; t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace; res(t); }, undefined, rej));
   const [graniteTex, graniteRHTex, weatherTex, limeTex, limeRHTex] = await Promise.all([loadTex(DATA.granite, 'granite_color.jpg', true), loadTex(DATA.graniteRH, 'granite_rh.jpg', false), loadTex(DATA.weather, 'weather.jpg', false), loadTex(DATA.lime, 'limestone_color.jpg', true), loadTex(DATA.limeRH, 'limestone_rh.jpg', false)]);
   const GRANITE_TILE = 0.45;                      // metres per texture tile
@@ -488,7 +491,7 @@ try {
   const stoneMat = graniteMaterial();
   const staticMat = graniteMaterial({ tint: [0.9, 0.9, 0.88] });
   // ---------------- limestone boulders (Phase 2): their own Blender-baked set, rounded water-worn shapes ----------------
-  function limestoneMaterial({ fresh = false } = {}) {
+  function limestoneMaterial({ fresh = false, streaks = false } = {}) {
     const m = new THREE.MeshStandardNodeMaterial({ flatShading: fresh });
     const s = float(1 / 1.2);
     const col = triplanarTextures(texture(limeTex), null, null, s).xyz;
@@ -501,6 +504,12 @@ try {
       base = base.mul(mix(vec3(0.78, 0.76, 0.72), vec3(1.0, 0.98, 0.94), wtr.x));  // darker weathered rind, patchy
       base = mix(base, vec3(0.5, 0.5, 0.38), smoothstep(0.72, 0.8, wtr.y).mul(0.55));   // pale lichen
       base = mix(base, vec3(0.12, 0.11, 0.1), smoothstep(0.9, 0.96, wtr.z).mul(0.5));    // dark lichen dots
+      if (streaks) {                                                                   // cliff faces: runoff streaks, freshly broken patches
+        const q = positionLocal;
+        const runoff = smoothstep(0.3, 0.8, mx_noise_float(vec3(q.x.mul(2.5), q.y.mul(0.12), q.z.mul(2.5))).mul(0.5).add(0.5));
+        base = base.mul(oneMinus(runoff.mul(0.45)));
+        base = mix(base, base.mul(1.25), smoothstep(0.72, 0.85, mx_noise_float(q.mul(0.35)).mul(0.5).add(0.5)));
+      }
     }
     if (!fresh) base = base.mul(vertexColor().x);                                   // baked AO with carved pits, grooves, cracks
     m.colorNode = base;
@@ -513,7 +522,64 @@ try {
     }
     return m;
   }
-  const rockMat = limestoneMaterial(), chunkMat = limestoneMaterial({ fresh: true });
+  const rockMat = limestoneMaterial(), chunkMat = limestoneMaterial({ fresh: true }), cliffMat = limestoneMaterial({ streaks: true });
+
+  // ---------------- ground (Phase 3): four Blender-baked sets blended by masks computed from the terrain ----------------
+  const GROUND_SETS = ['grass', 'dirt', 'scree', 'rock'];
+  const gTex = {};
+  await Promise.all([
+    ...GROUND_SETS.flatMap(n => [loadTex(DATA[n], n + '_color.jpg', true).then(t => { gTex[n] = t; }), loadTex(DATA[n + 'RH'], n + '_rh.jpg', false).then(t => { gTex[n + 'RH'] = t; })]),
+    loadTex(DATA.splat, 'ground_splat.png', false).then(t => { gTex.splat = t; }),
+    loadTex(DATA.hollow, 'ground_hollow.png', false).then(t => { gTex.hollow = t; }),
+  ]);
+  for (const k of ['splat', 'hollow']) { gTex[k].wrapS = gTex[k].wrapT = THREE.ClampToEdgeWrapping; gTex[k].needsUpdate = true; }
+  const GROUND_TILE = { grass: 2.4, dirt: 3.0, scree: 3.4, rock: 6.0 };                 // metres per texture tile
+  const GROUND_TINT = { grass: [1, 1, 1], dirt: [0.62, 0.6, 0.58], scree: [0.74, 0.74, 0.74], rock: [0.82, 0.82, 0.8] };
+  function groundMaterial() {
+    const m = new THREE.MeshStandardNodeMaterial();
+    const wp = positionWorld;
+    const suv = vec2(wp.x.add(65).div(130), wp.z.negate().add(65).div(130));
+    const sp = texture(gTex.splat, suv), hollow = texture(gTex.hollow, suv).x;
+    const far = smoothstep(18.0, 60.0, length(cameraPosition.sub(wp)));               // a larger scale fades in with distance
+    // Top-down projection for all four (vertical rock faces are the cliff meshes); the far scale blends colour only.
+    const layer = (n) => {
+      const uvN = wp.xz.div(GROUND_TILE[n]), uvF = wp.xz.div(GROUND_TILE[n] * 4.3).add(vec2(0.37, 0.71));
+      return { c: mix(texture(gTex[n], uvN).xyz, texture(gTex[n], uvF).xyz, far), rh: texture(gTex[n + 'RH'], uvN) };
+    };
+    const L = GROUND_SETS.map(n => ({ n, ...layer(n) }));
+    const w = [tclamp(float(1).sub(sp.x).sub(sp.y).sub(sp.z), 0.0, 1.0), sp.x, sp.y, sp.z];   // grass, dirt, scree, rock
+    // height-based blending: where two layers meet, the taller detail (tuft, stone) wins
+    const a = L.map((l, i) => w[i].mul(l.rh.y.add(0.5)));
+    const amax = tmax(tmax(a[0], a[1]), tmax(a[2], a[3])).sub(0.12);
+    const b = a.map(x => tmax(x.sub(amax), 0.0));
+    const bsum = b[0].add(b[1]).add(b[2]).add(b[3]).add(0.0001);
+    const k = b.map(x => x.div(bsum));
+    let col = vec3(0.0), rough = float(0.0), height = float(0.0);
+    L.forEach((l, i) => { col = col.add(l.c.mul(vec3(...GROUND_TINT[l.n])).mul(k[i])); rough = rough.add(l.rh.x.mul(k[i])); height = height.add(l.rh.y.mul(k[i])); });
+    // steep faces (escarpment step, ravine walls): rock projected sideways instead of stretched from above
+    const fnw = wp.dFdx().cross(wp.dFdy()).normalize();          // true face normal (vertex normals are smoothed with the flat ground)
+    const steep = smoothstep(0.55, 0.25, abs(fnw.y));
+    const bx = abs(fnw.x).div(abs(fnw.x).add(abs(fnw.z)).add(0.001));
+    const sUV = [wp.yx.div(GROUND_TILE.rock), wp.yz.div(GROUND_TILE.rock)];          // strata (stretched along V) lie horizontal
+    const sideC = mix(texture(gTex.rock, sUV[0]).xyz, texture(gTex.rock, sUV[1]).xyz, bx).mul(vec3(...GROUND_TINT.rock));
+    const sideH = mix(texture(gTex.rockRH, sUV[0]), texture(gTex.rockRH, sUV[1]), bx);
+    col = mix(col, sideC, steep); rough = mix(rough, sideH.x, steep); height = mix(height, sideH.y, steep);
+    // large-scale variation: brightness, and drier grass in patches
+    const macro = smoothstep(0.15, 0.85, texture(weatherTex, wp.xz.div(45.0)).x);      // baked patina pattern stretched over 45 m
+    col = col.mul(mix(float(0.82), float(1.12), macro));
+    col = mix(col, col.mul(vec3(1.18, 1.06, 0.78)), k[0].mul(smoothstep(0.45, 0.8, macro)).mul(0.7));
+    // mud: wet, darkened dirt in hollows and in fresh craters
+    const mud = tmax(hollow.mul(k[1].add(k[0].mul(0.3))).mul(0.7), attribute('aMud', 'float'));
+    col = mix(col, col.mul(vec3(0.64, 0.6, 0.55)), mud);                 // wet, not black: the relief does the rest
+    rough = mix(rough, float(0.48), mud.mul(0.85));
+    m.colorNode = col.mul(vertexColor().w);                                             // AO baked in Blender (vertex alpha)
+    m.roughnessNode = tclamp(rough, 0.35, 1.0);
+    m.metalnessNode = float(0);
+    m.normalNode = bumpFrom(height.mul(0.7).mul(oneMinus(mud.mul(0.7))), 1.0);
+    return m;
+  }
+  const groundMat = groundMaterial();
+
   const terrainMat = new THREE.MeshStandardMaterial({ map: groundMap, bumpMap: groundMap, bumpScale: 1.5, roughness: 0.78, vertexColors: true, color: '#ffffff' });
   const soft = spriteTex(1), softer = spriteTex(0.55, 0.2);
 
@@ -532,7 +598,7 @@ try {
   const gltf = await new GLTFLoader().setDRACOLoader(draco).parseAsync(glbBuffer, '');
   gltf.scene.updateMatrixWorld(true);
   const meshes = []; gltf.scene.traverse(o => { if (o.isMesh) meshes.push(o); });
-  let terrain = null; const pieces = [], boulderTemplates = [];
+  let terrain = null; const pieces = [], boulderTemplates = [], cliffMeshes = [];
   for (const m of meshes) {
     if (m.name.startsWith('Boulder_')) {             // limestone boulder library (Blender): templates, not scene pieces
       if (!m.geometry.attributes.normal) m.geometry.computeVertexNormals();
@@ -543,6 +609,7 @@ try {
     if (!g.attributes.normal) g.computeVertexNormals();
     if (!g.attributes.color) { const c = new Float32Array(g.attributes.position.count * 3).fill(1); g.setAttribute('color', new THREE.BufferAttribute(c, 3)); }
     m.castShadow = true; m.receiveShadow = true;
+    if (m.name.startsWith('Cliff_')) { m.material = cliffMat; cliffMeshes.push(m); continue; }   // limestone cliffs (Phase 3): static, trimesh colliders
     if (m.name.startsWith('Terrain')) { terrain = m; continue; }
     const kind = m.name.startsWith('Drum') ? 'drum' : m.name.startsWith('Block') ? 'block' : 'static';
     g.computeBoundingBox(); boxUV(g, 0.42);
@@ -557,22 +624,38 @@ try {
     m.material = kind === 'static' ? staticMat : stoneMat;
     pieces.push({ mesh: m, kind, p0: m.position.clone(), q0: m.quaternion.clone(), bb: g.boundingBox.clone() });
   }
+  const cliffColliders = cliffMeshes.map(m => { m.updateMatrixWorld(true); const g = m.geometry.clone().applyMatrix4(m.matrixWorld);
+    return { v: new Float32Array(g.attributes.position.array), i: new Uint32Array(g.index.array) }; });
+  window.__cliffs = cliffMeshes.length;
   if (!terrain) throw new Error('No Terrain mesh in the scene');
   terrain.material = terrainMat; terrain.castShadow = true;
   const tg = terrain.geometry, tpos = tg.attributes.position, tcol = tg.attributes.color;
   { const uv = new Float32Array(tpos.count * 2); for (let i = 0; i < tpos.count; i++) { uv[i * 2] = tpos.getX(i) * 0.11; uv[i * 2 + 1] = tpos.getZ(i) * 0.11; } tg.setAttribute('uv', new THREE.BufferAttribute(uv, 2)); }
-  const tpos0 = tpos.array.slice(), tcol0 = tcol.array.slice();
+  const tpos0 = tpos.array.slice(), tcol0 = tcol.array.slice(), tnorm0 = tg.attributes.normal.array.slice();
   vgi = new Int32Array(tpos.count);
+  const fineIdx = new Int32Array(T_FN * T_FN).fill(-1);          // fine grid cell -> vertex index (Draco may reorder vertices)
   function rebuildGrid() {
     for (let i = 0; i < tpos.count; i++) {
-      const gx = Math.round((tpos.getX(i) + T_HALF) / T_STEP), gz = Math.round((tpos.getZ(i) + T_HALF) / T_STEP);
-      const k = clamp(gz, 0, T_N - 1) * T_N + clamp(gx, 0, T_N - 1); vgi[i] = k; grid[k] = tpos.getY(i);
+      const fx = clamp(Math.round((tpos.getX(i) + T_HALF) / T_FSTEP), 0, T_FN - 1), fz = clamp(Math.round((tpos.getZ(i) + T_HALF) / T_FSTEP), 0, T_FN - 1);
+      fineIdx[fz * T_FN + fx] = i;
+      if (fx % T_SUB === 0 && fz % T_SUB === 0) { const k = (fz / T_SUB) * T_N + fx / T_SUB; vgi[i] = k; grid[k] = tpos.getY(i); } else vgi[i] = -1;
     }
   }
   rebuildGrid();
   { // compression must keep the full height grid: every cell filled exactly once
-    const seen = new Set(vgi); window.__terrainCheck = { verts: tpos.count, cells: seen.size, expected: T_N * T_N };
-    if (seen.size !== T_N * T_N) console.warn('Terrain grid incomplete after loading', window.__terrainCheck); }
+    const seen = new Set(vgi); seen.delete(-1); let fine = 0; for (const v of fineIdx) if (v >= 0) fine++;
+    window.__terrainCheck = { verts: tpos.count, cells: seen.size, expected: T_N * T_N, fine, fineExpected: T_FN * T_FN };
+    if (seen.size !== T_N * T_N || fine !== T_FN * T_FN) console.warn('Terrain grid incomplete after loading', window.__terrainCheck); }
+  const tmud = new THREE.BufferAttribute(new Float32Array(tpos.count), 1); tg.setAttribute('aMud', tmud);   // fresh mud in craters (Phase 3)
+  terrain.material = groundMat;
+  // Shadow proxy: the coarse 161 x 161 terrain casts the terrain's shadows; the 410k-vertex mesh only receives them.
+  // Lowered 20 cm so turf banks and hollows don't shadow themselves.
+  const shadowGeo = new THREE.PlaneGeometry(T_SIZE, T_SIZE, T_N - 1, T_N - 1); shadowGeo.rotateX(-Math.PI / 2);
+  { const sp = shadowGeo.attributes.position;
+    for (let i = 0; i < sp.count; i++) { const gx = Math.round((sp.getX(i) + T_HALF) / T_STEP), gz = Math.round((sp.getZ(i) + T_HALF) / T_STEP); sp.setY(i, grid[gz * T_N + gx] - 0.2); } }
+  const shadowProxy = new THREE.Mesh(shadowGeo, new THREE.MeshBasicNodeMaterial({ colorWrite: false, depthWrite: false }));
+  shadowProxy.castShadow = true; shadowProxy.receiveShadow = false; scene.add(shadowProxy);
+  terrain.castShadow = false;
   let tIndex = tg.index ? new Uint32Array(tg.index.array) : Uint32Array.from({ length: tpos.count }, (_, i) => i);
 
   // ---------------- particles ----------------
@@ -654,8 +737,9 @@ try {
     if (world) world.free();
     terrainCollider = null;
     world = new RAPIER.World({ x: 0, y: -9.81, z: 0 }); world.timestep = 1 / 60;
-    tpos.array.set(tpos0); tcol.array.set(tcol0); tpos.needsUpdate = tcol.needsUpdate = true; tg.computeVertexNormals(); rebuildGrid(); heightTex.needsUpdate = true;
+    tpos.array.set(tpos0); tcol.array.set(tcol0); tmud.array.fill(0); tg.attributes.normal.array.set(tnorm0); tg.attributes.normal.needsUpdate = true; tpos.needsUpdate = tcol.needsUpdate = tmud.needsUpdate = true; rebuildGrid(); heightTex.needsUpdate = true;
     makeTerrainCollider();
+    for (const c of cliffColliders) world.createCollider(RAPIER.ColliderDesc.trimesh(c.v, c.i).setFriction(0.9).setRestitution(0.1));
     const s = new THREE.Vector3(), c = new THREE.Vector3();
     for (const p of pieces) {
       p.mesh.position.copy(p.p0); p.mesh.quaternion.copy(p.q0);
@@ -732,20 +816,32 @@ try {
   // ---------------- deformation & effects ----------------
   let colliderDirty = false, colliderTimer = 0;
   function crater(cx, cz, R, depth) {
-    const R2 = (R * 1.6) ** 2, mudR = 0.06, mudG = 0.045, mudB = 0.035;
+    // Only fine-grid vertices within reach are touched, and their normals are rebuilt locally (410k-vertex terrain).
+    const Rr = R * 1.6, R2 = Rr * Rr, mudR = 0.06, mudG = 0.045, mudB = 0.035;
+    const i0 = Math.max(0, Math.floor((cx - Rr + T_HALF) / T_FSTEP)), i1 = Math.min(T_FN - 1, Math.ceil((cx + Rr + T_HALF) / T_FSTEP));
+    const j0 = Math.max(0, Math.floor((cz - Rr + T_HALF) / T_FSTEP)), j1 = Math.min(T_FN - 1, Math.ceil((cz + Rr + T_HALF) / T_FSTEP));
+    if (i0 > i1 || j0 > j1) return;
     let touched = false;
-    for (let i = 0; i < tpos.count; i++) {
-      const dx = tpos.getX(i) - cx, dz = tpos.getZ(i) - cz, d2 = dx * dx + dz * dz;
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const v = fineIdx[j * T_FN + i]; if (v < 0) continue;
+      const dx = tpos.getX(v) - cx, dz = tpos.getZ(v) - cz, d2 = dx * dx + dz * dz;
       if (d2 > R2) continue;
       const d = Math.sqrt(d2) / R;
       const dy = -depth * Math.max(0, 1 - d * d) ** 2 + depth * 0.32 * Math.exp(-(((d - 1.05) / 0.22) ** 2));
-      tpos.setY(i, tpos.getY(i) + dy); grid[vgi[i]] = tpos.getY(i);
+      tpos.setY(v, tpos.getY(v) + dy); if (vgi[v] >= 0) grid[vgi[v]] = tpos.getY(v);
       const k = Math.max(0, 1 - d) * 0.8;
-      tcol.setXYZ(i, lerp(tcol.getX(i), mudR, k), lerp(tcol.getY(i), mudG, k), lerp(tcol.getZ(i), mudB, k));
+      tcol.setXYZ(v, lerp(tcol.getX(v), mudR, k), lerp(tcol.getY(v), mudG, k), lerp(tcol.getZ(v), mudB, k));
+      tmud.setX(v, Math.max(tmud.getX(v), Math.min(1, k * 1.2)));
       touched = true;
     }
     if (!touched) return;
-    tpos.needsUpdate = tcol.needsUpdate = true; tg.computeVertexNormals();
+    const tnorm = tg.attributes.normal;
+    const hAt = (i, j) => tpos.getY(fineIdx[clamp(j, 0, T_FN - 1) * T_FN + clamp(i, 0, T_FN - 1)]);
+    for (let j = Math.max(0, j0 - 1); j <= Math.min(T_FN - 1, j1 + 1); j++) for (let i = Math.max(0, i0 - 1); i <= Math.min(T_FN - 1, i1 + 1); i++) {
+      const nx = hAt(i - 1, j) - hAt(i + 1, j), nz = hAt(i, j - 1) - hAt(i, j + 1), ny = 2 * T_FSTEP, l = Math.hypot(nx, ny, nz);
+      tnorm.setXYZ(fineIdx[j * T_FN + i], nx / l, ny / l, nz / l);
+    }
+    tpos.needsUpdate = tcol.needsUpdate = tmud.needsUpdate = tnorm.needsUpdate = true;
     heightTex.needsUpdate = true;
     colliderDirty = true;
   }
@@ -999,13 +1095,20 @@ try {
     cmpEl.textContent = on ? 'After: granite (v02)' : 'Before: v01 stone'; cmpEl.classList.add('show');
     clearTimeout(cmpTimer); cmpTimer = setTimeout(() => cmpEl.classList.remove('show'), 1800);
   }
-  $('bStone').onclick = () => setGranite(!graniteOn);
+  let groundOn = true;
+  function setGround(on) {
+    groundOn = on; terrain.material = on ? groundMat : terrainMat;
+    $('bStone').textContent = ''; $('bStone').append(on ? 'Ground (v03)' : 'Old ground (v02)', Object.assign(document.createElement('kbd'), { textContent: 'C' }));
+    cmpEl.textContent = on ? 'After: ground (v03)' : 'Before: v02 ground'; cmpEl.classList.add('show');
+    clearTimeout(cmpTimer); cmpTimer = setTimeout(() => cmpEl.classList.remove('show'), 1800);
+  }
+  $('bStone').onclick = () => setGround(!groundOn);
   $('bPerf').onclick = togglePerf;
   $('sound').onclick = () => { const on = sfx.toggle(); $('sound').textContent = on ? 'Sound on' : 'Sound off'; $('sound').classList.toggle('on', on); };
   addEventListener('keydown', e => {
     if (e.target.tagName === 'INPUT') return;
     const k = e.key.toLowerCase();
-    if (k === 'b') release(); else if (k === 'l') triggerStrike(); else if (k === 'r') reset(); else if (k === 't') strikeTemple(); else if (k === 'c') setGranite(!graniteOn); else if (k === 'd') setDensity(DENS > 1 ? 1 : 10); else if (k === 'p') togglePerf();
+    if (k === 'b') release(); else if (k === 'l') triggerStrike(); else if (k === 'r') reset(); else if (k === 't') strikeTemple(); else if (k === 'c') setGround(!groundOn); else if (k === 'd') setDensity(DENS > 1 ? 1 : 10); else if (k === 'p') togglePerf();
     else if (k === 'escape' && introT >= 0) endIntro();
   });
   const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
@@ -1046,16 +1149,18 @@ try {
     camera.position.set(26, 12, 30); camera.lookAt(0, 2, 0);
     await renderer.compileAsync(scene, camera);
     pipeline.render();
-    setGranite(false); await renderer.compileAsync(scene, camera); pipeline.render(); setGranite(true);
+    setGranite(false); setGround(false); await renderer.compileAsync(scene, camera); pipeline.render(); setGranite(true); setGround(true);
     cmpEl.classList.remove('show');
     scene.remove(warmRock, warmChunk, warmBolt); warmRock.geometry.dispose(); warmChunk.geometry.dispose(); warmBolt.geometry.dispose(); }
 
   startIntro();
-  let demoDrift = false;
+  let demoDrift = false, DRIFT = null;
   if (DEMO) {
     endIntro(); autoWaves = false; $('auto').checked = false; perfEl.hidden = false; controls.autoRotate = false;
     if (DEMO_MODE === 'impact') { camera.position.set(16, 9, -16); controls.target.set(-1, 4, -33); }
-    else { camera.position.set(-6.4, 2.2, 9.8); controls.target.set(-5.4, 3.0, 4.6); demoDrift = true; }
+    else if (DEMO_MODE === 'stone') DRIFT = { p: [-6.4, 2.2, 9.8], t: [-5.4, 3.0, 4.6], d: [1.1, 0.15, -0.4] };
+    else DRIFT = { p: [9, 1.9, -9], t: [-3, 4.5, -38], d: [3.0, 0.2, 1.0] };                  // ground: low tracking shot
+    if (DRIFT) { camera.position.set(...DRIFT.p); controls.target.set(...DRIFT.t); demoDrift = true; }
     controls.update();
     renderer.domElement.addEventListener('pointerdown', () => { demoDrift = false; }, { once: true });
   }
@@ -1133,7 +1238,7 @@ try {
     simClock += dt; P_dt.value = dt; P_wind.value.copy(wind); P_fog.value = scene.fog.density;
     for (const s of particleSystems) { if (s.lit) s.uLight.value = light; s.flush(renderer); }
     if (DEMO && introT < 0 && DEMO_MODE === 'impact') { demoTimer -= dt; if (demoTimer <= 0) { releaseBoulders(3, -52, -46); demoTimer = 9; } }
-    if (demoDrift) { const s = Math.sin(time * 0.22); camera.position.set(-6.4 + s * 1.1, 2.2 + s * 0.15, 9.8 - s * 0.4); controls.target.set(-5.4, 3.0, 4.6); camera.lookAt(controls.target); }
+    if (demoDrift) { const s = Math.sin(time * 0.22); camera.position.set(DRIFT.p[0] + s * DRIFT.d[0], DRIFT.p[1] + s * DRIFT.d[1], DRIFT.p[2] + s * DRIFT.d[2]); controls.target.set(...DRIFT.t); camera.lookAt(controls.target); }
 
     statTimer -= dt;
     if (statTimer <= 0) {
@@ -1155,7 +1260,7 @@ try {
     }
   });
   window.__storm = { ok: true, pieces: pieces.length, get boulders() { return boulders.length; }, get chunks() { return chunks.length; },
-    get disturbed() { return pieces.filter(p => p.kind !== 'static' && p.mesh.position.distanceTo(p.p0) > 0.6).length; }, skip: () => endIntro(), strikeTemple: () => strikeTemple(), sfx, renderer, setDensity, setGranite, get demoDrift() { return demoDrift; }, set demoDrift(v) { demoDrift = v; }, get perf() { return window.__perf; }, introAt: t => { introT = t; }, release, camera, controls, dustBurst, flash: () => flash,
+    get disturbed() { return pieces.filter(p => p.kind !== 'static' && p.mesh.position.distanceTo(p.p0) > 0.6).length; }, skip: () => endIntro(), strikeTemple: () => strikeTemple(), sfx, renderer, setDensity, setGranite, setGround, get demoDrift() { return demoDrift; }, set demoDrift(v) { demoDrift = v; }, get perf() { return window.__perf; }, introAt: t => { introT = t; }, release, camera, controls, dustBurst, flash: () => flash,
     get bpos() { return boulders.map(b => b.mesh.position.toArray().map(v => +v.toFixed(1))).concat(['sim', +simTime.toFixed(1), 'chunks', chunks.length]); },
     get disturbedNames() { return pieces.filter(p => p.kind !== 'static' && p.mesh.position.distanceTo(p.p0) > 0.6).map(p => p.mesh.name + ':' + p.mesh.position.distanceTo(p.p0).toFixed(1)); } };
 } catch (err) {
