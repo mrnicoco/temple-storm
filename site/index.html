@@ -247,7 +247,7 @@ footer .inner { max-width: 78rem; margin: 0 auto; display: flex; flex-wrap: wrap
   <section class="versions" id="versions" aria-labelledby="versions-title">
     <div class="versions-inner">
       <h2 id="versions-title">One improvement at a time</h2>
-      <p class="lede">The scene improves in ten steps. Each one is kept as its own version, so you can open any of them and compare it with the one before.</p>
+      <p class="lede">The scene improves in eleven steps. Each one is kept as its own version, so you can open any of them and compare it with the one before.</p>
       <ol class="timeline" id="timeline"></ol>
     </div>
   </section>
@@ -279,28 +279,18 @@ footer .inner { max-width: 78rem; margin: 0 auto; display: flex; flex-wrap: wrap
 <!-- Versions: update one entry per phase. status = live | next | planned -->
 <script type="application/json" id="versions-data">
 [
-  { "id": "v00-base", "num": "00", "title": "The base scene", "status": "live",
-    "desc": "The temple, its physics and the storm as they stand today: craters, shattering boulders, braziers, synthesized sound and lightning that hits the temple." },
-  { "id": "v01-webgpu", "num": "01", "title": "A new graphics engine", "status": "live",
-    "desc": "The scene moves to WebGPU. Dust, gravel and sparks are simulated on the graphics card, ten times denser, and impacts no longer stall the image." },
-  { "id": "v02-stone", "num": "02", "title": "Granite you could touch", "status": "live",
-    "desc": "Weathered granite: eroded and chipped stones, an uneven slab floor worn by footsteps, and limestone boulders sculpted in Blender." },
-  { "id": "v03-ground", "num": "03", "title": "Living ground", "status": "live",
-    "desc": "A mountain valley: grass, trampled dirt, scree and bare rock laid out by the terrain itself, sculpted ground, an escarpment above the temple with real scree at its foot, and mud in fresh craters." },
-  { "id": "v04-baked-light", "num": "04", "title": "Light that bounces", "status": "live",
-    "desc": "Light baked in Blender for each source (moon, sky and each brazier), brightened live by the flickering fire and the lightning. The temple now stands firm against the storm." },
-  { "id": "v05-living-lights", "num": "05", "title": "Fire that breathes", "status": "live",
-    "desc": "A storm night lit by living fire: antique bronze braziers modelled in Blender, flames from a real fire simulation, shadows that breathe with the flames, fine sparks that cool as they fall, smoke and steam in the rain." },
-  { "id": "v06-lightning", "num": "06", "title": "Real lightning", "status": "live",
-    "desc": "Lightning that forms like the real thing: a branching leader steps down, the return stroke flares and restrikes. It strikes the temple every twenty seconds, throwing chips and sparks and leaving a burning Lichtenberg scar on the stone." },
-  { "id": "v07-atmosphere", "num": "07", "title": "Rain you can feel", "status": "live",
-    "desc": "Air you can see: volumetric mist glowing around the fires and cut by the columns, rain at every distance that splashes where it lands and lights up against the flames, wet stone and puddles that reflect the braziers." },
-  { "id": "v08-fracture", "num": "08", "title": "Rocks that truly break", "status": "live",
-    "desc": "Boulders that shatter into pieces of themselves the moment they hit, from real contact forces: the fragments carry on with the boulder's motion, show fresh broken stone, can break again, and the debris piles up at the foot of the walls." },
-  { "id": "v09-impacts-grass", "num": "09", "title": "Scars and grass", "status": "live",
-    "desc": "A prairie bent by the storm wind, matching the ground and flattened where boulders roll; the temple stands firm and keeps a scar from every impact." },
-  { "id": "v10-showcase", "num": "10", "title": "A world to explore", "status": "live",
-    "desc": "A continuous cinematic flight through the storm and every feature, a land that goes on to distant mountains, and free roaming with the keyboard and mouse." }
+  {"id": "v00-base", "num": "00", "title": "The base scene", "status": "live", "desc": "The temple, its physics and the storm as they stand today: craters, shattering boulders, braziers, synthesized sound and lightning that hits the temple."},
+  {"id": "v01-webgpu", "num": "01", "title": "A new graphics engine", "status": "live", "desc": "The scene moves to WebGPU. Dust, gravel and sparks are simulated on the graphics card, ten times denser, and impacts no longer stall the image."},
+  {"id": "v02-stone", "num": "02", "title": "Granite you could touch", "status": "live", "desc": "Weathered granite: eroded and chipped stones, an uneven slab floor worn by footsteps, and limestone boulders sculpted in Blender."},
+  {"id": "v03-ground", "num": "03", "title": "Living ground", "status": "live", "desc": "A mountain valley: grass, trampled dirt, scree and bare rock laid out by the terrain itself, sculpted ground, an escarpment above the temple with real scree at its foot, and mud in fresh craters."},
+  {"id": "v04-baked-light", "num": "04", "title": "Light that bounces", "status": "live", "desc": "Light baked in Blender for each source (moon, sky and each brazier), brightened live by the flickering fire and the lightning. The temple now stands firm against the storm."},
+  {"id": "v05-living-lights", "num": "05", "title": "Fire that breathes", "status": "live", "desc": "A storm night lit by living fire: antique bronze braziers modelled in Blender, flames from a real fire simulation, shadows that breathe with the flames, fine sparks that cool as they fall, smoke and steam in the rain."},
+  {"id": "v06-lightning", "num": "06", "title": "Real lightning", "status": "live", "desc": "Lightning that forms like the real thing: a branching leader steps down, the return stroke flares and restrikes. It strikes the temple every twenty seconds, throwing chips and sparks and leaving a burning Lichtenberg scar on the stone."},
+  {"id": "v07-atmosphere", "num": "07", "title": "Rain you can feel", "status": "live", "desc": "Air you can see: volumetric mist glowing around the fires and cut by the columns, rain at every distance that splashes where it lands and lights up against the flames, wet stone and puddles that reflect the braziers."},
+  {"id": "v08-fracture", "num": "08", "title": "Rocks that truly break", "status": "live", "desc": "Boulders that shatter into pieces of themselves the moment they hit, from real contact forces: the fragments carry on with the boulder's motion, show fresh broken stone, can break again, and the debris piles up at the foot of the walls."},
+  {"id": "v09-impacts-grass", "num": "09", "title": "Scars and grass", "status": "live", "desc": "A prairie bent by the storm wind, matching the ground and flattened where boulders roll; the temple stands firm and keeps a scar from every impact."},
+  {"id": "v10-showcase", "num": "10", "title": "A world to explore", "status": "live", "desc": "A continuous cinematic flight through the storm and every feature, a land that goes on to distant mountains, and free roaming with the keyboard and mouse."},
+  {"id": "v11-daybreak", "num": "11", "title": "Daybreak", "status": "live", "desc": "The morning after the storm: a sunrise that clears the sky, with a pink dawn, mist lifting in the sun's shafts and the braziers dying out in smoke, and a sunset that brings the storm back."}
 ]
 </script>
 <script>

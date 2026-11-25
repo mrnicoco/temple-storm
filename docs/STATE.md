@@ -6,8 +6,8 @@ Short, living status of the project. Update it every time a phase starts or clos
 
 | | |
 |---|---|
-| Latest validated version | `v10-showcase` (tag), folder `~/blender_bake_demo/temple_storm/v10_showcase/` |
-| Phase in progress | Phase 11 — Daybreak (`v11-daybreak`), branch `phase/11-daybreak` |
+| Latest validated version | `v11-daybreak` (tag), folder `~/blender_bake_demo/temple_storm/v11_daybreak/` |
+| Phase in progress | None |
 | Next phase | None planned (see known limitations for follow-ups) |
 | Open decisions for the next phase | To be asked at the start of Phase 8 |
 | Public site | https://temple-storm.pages.dev (Cloudflare Pages project `temple-storm`, deployed from `site/` by `.github/workflows/deploy.yml`) |
@@ -27,6 +27,7 @@ Short, living status of the project. Update it every time a phase starts or clos
 | `v08-fracture` | `temple_storm/v08_fracture/` (published from `page/`) | `/v08-fracture/` | `docs/phases/08-fracture/README.md` |
 | `v09-impacts-grass` | `temple_storm/v09_impacts_grass/` (published from `page/`) | `/v09-impacts-grass/` | `docs/phases/09-impacts-grass/README.md` |
 | `v10-showcase` | `temple_storm/v10_showcase/` (published from `page/`) | `/v10-showcase/` | `docs/phases/10-showcase/README.md` |
+| `v11-daybreak` | `temple_storm/v11_daybreak/` (published from `page/`) | `/v11-daybreak/` | `docs/phases/11-daybreak/README.md` |
 
 ## Decisions taken
 
