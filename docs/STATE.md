@@ -7,7 +7,7 @@ Short, living status of the project. Update it every time a phase starts or clos
 | | |
 |---|---|
 | Latest validated version | `v03-ground` (tag), folder `~/blender_bake_demo/temple_storm/v03_ground/` |
-| Phase in progress | None |
+| Phase in progress | Phase 4 — Baked lighting (`v04-baked-light`), branch `phase/04-baked-light` |
 | Next phase | Phase 4 — Baked lighting (`v04-baked-light`) |
 | Open decisions for the next phase | To be asked at the start of Phase 4 |
 | Public site | https://temple-storm.pages.dev (Cloudflare Pages project `temple-storm`, deployed from `site/` by `.github/workflows/deploy.yml`) |
