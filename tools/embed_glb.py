@@ -25,12 +25,6 @@ TEXTURES = {                       # placeholder -> file name
     "__TEX_ROCK_RH__": "rock_rh.jpg",
     "__TEX_SPLAT__": "ground_splat.png",
     "__TEX_HOLLOW__": "ground_hollow.png",
-    "__TEX_SCAN_COASTAL_CLIFF_01_DIFF__": "scan_coastal_cliff_01_diff.jpg",
-    "__TEX_SCAN_COASTAL_CLIFF_01_NOR__": "scan_coastal_cliff_01_nor.jpg",
-    "__TEX_SCAN_COASTAL_CLIFF_02_DIFF__": "scan_coastal_cliff_02_diff.jpg",
-    "__TEX_SCAN_COASTAL_CLIFF_02_NOR__": "scan_coastal_cliff_02_nor.jpg",
-    "__TEX_SCAN_MOUNTAINSIDE_DIFF__": "scan_mountainside_diff.jpg",
-    "__TEX_SCAN_MOUNTAINSIDE_NOR__": "scan_mountainside_nor.jpg",
 }
 
 args = sys.argv[1:]

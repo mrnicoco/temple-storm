@@ -112,8 +112,7 @@ const DEMO_MODE = PARAMS.get('demo') || 'ground';            // ?demo (stone clo
 
 const DATA = { glb: '__GLB__', granite: '__TEX_GRANITE__', graniteRH: '__TEX_GRANITE_RH__', weather: '__TEX_WEATHER__', lime: '__TEX_LIME__', limeRH: '__TEX_LIME_RH__',
   grass: '__TEX_GRASS__', grassRH: '__TEX_GRASS_RH__', dirt: '__TEX_DIRT__', dirtRH: '__TEX_DIRT_RH__',
-  scree: '__TEX_SCREE__', screeRH: '__TEX_SCREE_RH__', rock: '__TEX_ROCK__', rockRH: '__TEX_ROCK_RH__', splat: '__TEX_SPLAT__', hollow: '__TEX_HOLLOW__',
-  scan: { coastal_cliff_01: ['__TEX_SCAN_COASTAL_CLIFF_01_DIFF__', '__TEX_SCAN_COASTAL_CLIFF_01_NOR__'], coastal_cliff_02: ['__TEX_SCAN_COASTAL_CLIFF_02_DIFF__', '__TEX_SCAN_COASTAL_CLIFF_02_NOR__'], mountainside: ['__TEX_SCAN_MOUNTAINSIDE_DIFF__', '__TEX_SCAN_MOUNTAINSIDE_NOR__'] } };
+  scree: '__TEX_SCREE__', screeRH: '__TEX_SCREE_RH__', rock: '__TEX_ROCK__', rockRH: '__TEX_ROCK_RH__', splat: '__TEX_SPLAT__', hollow: '__TEX_HOLLOW__' };
 const T_SIZE = 130, T_N = 161, T_HALF = T_SIZE / 2, T_STEP = T_SIZE / (T_N - 1);
 const T_FN = 641, T_SUB = 4, T_FSTEP = T_SIZE / (T_FN - 1);   // fine render grid (Phase 3); every 4th vertex is a physics grid point
 const $ = id => document.getElementById(id);
@@ -581,20 +580,6 @@ try {
   }
   const groundMat = groundMaterial();
 
-  // ---------------- scanned cliff faces (Phase 3): Poly Haven CC0 scans, recoloured toward the limestone ----------------
-  const SCAN_IDS = ['coastal_cliff_01', 'coastal_cliff_02', 'mountainside'];
-  const scanMats = {};
-  await Promise.all(SCAN_IDS.map(async id => {
-    const [d, n] = await Promise.all([loadTex(DATA.scan[id][0], `scan_${id}_diff.jpg`, true), loadTex(DATA.scan[id][1], `scan_${id}_nor.jpg`, false)]);
-    for (const tx of [d, n]) { tx.flipY = false; tx.wrapS = tx.wrapT = THREE.ClampToEdgeWrapping; tx.needsUpdate = true; }   // glTF UVs
-    const m = new THREE.MeshStandardNodeMaterial();
-    const c = texture(d).xyz;
-    const lime = vec3(0.66, 0.63, 0.57).mul(c.dot(vec3(0.3, 0.59, 0.11)).mul(2.4));   // limestone tone, keeping the scan's light and dark
-    m.colorNode = mix(c, lime, 0.7).mul(vertexColor().x);
-    m.roughnessNode = float(0.88); m.metalnessNode = float(0);
-    m.normalNode = normalMap(texture(n));
-    scanMats[id] = m;
-  }));
   const terrainMat = new THREE.MeshStandardMaterial({ map: groundMap, bumpMap: groundMap, bumpScale: 1.5, roughness: 0.78, vertexColors: true, color: '#ffffff' });
   const soft = spriteTex(1), softer = spriteTex(0.55, 0.2);
 
@@ -624,7 +609,6 @@ try {
     if (!g.attributes.normal) g.computeVertexNormals();
     if (!g.attributes.color) { const c = new Float32Array(g.attributes.position.count * 3).fill(1); g.setAttribute('color', new THREE.BufferAttribute(c, 3)); }
     m.castShadow = true; m.receiveShadow = true;
-    if (m.name.startsWith('CliffScan_')) { m.material = scanMats[SCAN_IDS.find(s => m.name.startsWith('CliffScan_' + s))]; continue; }   // visual only
     if (m.name.startsWith('Cliff_')) { m.material = cliffMat; cliffMeshes.push(m); continue; }   // limestone cliffs (Phase 3): static, trimesh colliders
     if (m.name.startsWith('Terrain')) { terrain = m; continue; }
     const kind = m.name.startsWith('Drum') ? 'drum' : m.name.startsWith('Block') ? 'block' : 'static';
