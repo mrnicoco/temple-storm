@@ -360,7 +360,7 @@ try {
   renderer.setPixelRatio(pixelRatio);
   renderer.setSize(innerWidth, innerHeight);
   renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFShadowMap;
+  renderer.shadowMap.type = PARAMS.get('pcf') === 'hard' ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;   // soft filtering (Phase 5)
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.3;
   await renderer.init();
@@ -613,10 +613,24 @@ try {
   const pk = texture(lmTex.terrain_braziers, tuv), mb = LM_META.lm_terrain_braziers;
   const coolT = lmDecode(texture(lmTex.terrain_cool, tuv).xyz, LM_META.lm_terrain_cool).mul(LMU_COOL_T);
   const groundMatLM = groundMaterial({ packed: pk });
-  // Soft shelter under each brazier's bowl (30 cm to 1.5 m), on both ground materials.
-  const footD = positionWorld.xz.sub(vec2(-4.2, 9.2)).length().min(positionWorld.xz.sub(vec2(4.2, 9.2)).length());
-  const BRAZIER_FOOT = oneMinus(oneMinus(smoothstep(0.3, 1.5, footD)).mul(0.6));
-  for (const gm of [groundMat, groundMatLM]) gm.colorNode = gm.colorNode.mul(BRAZIER_FOOT);
+  // Bowl shadow (Phase 5.2): the flames are a sphere of light (radius BOWL_SRC) above a bronze disc (the lip). Seen from
+  // a ground point, the part of the flame hidden by the disc is the overlap of two small circles (angular radii a and b,
+  // separation g): the whole shadow is penumbra, darkest under the bowl, fading over metres, never with an edge.
+  const BOWL = [0, 1].map(() => ({ src: uniform(new THREE.Vector3(0, -100, 0)), lip: uniform(new THREE.Vector3(0, -100, 0)), rs: uniform(0.3) }));
+  const bowlVis = (P, b) => {
+    const dC = b.src.sub(P), dD = b.lip.sub(P), lc = dC.length(), ld = dD.length();
+    // The lip seen at elevation s = sin(angle) is an ellipse; stretching vertical angles by 1/s makes it a circle of its
+    // true angular radius bb. The flame (above the lip) moves by the same stretch: offset g/s, radius a/sqrt(s).
+    const s = dD.y.div(ld).abs().max(0.02);
+    const bb = float(0.72).div(ld).atan();
+    const a = b.rs.div(lc).min(0.99).asin().div(s.sqrt());
+    const g = dC.normalize().dot(dD.normalize()).clamp(-1, 1).acos().div(s);
+    const mn = a.min(bb);
+    const f = smoothstep(0.0, 1.0, a.add(bb).sub(g).div(mn.mul(2.0))).mul(bb.div(a).pow(2.0).min(1.0));
+    return oneMinus(f.mul(dD.y.sign().max(0.0)));                            // only below the lip
+  };
+  const BOWL_SHADE = bowlVis(positionWorld, BOWL[0]).mul(bowlVis(positionWorld, BOWL[1]));
+  for (const gm of [groundMat, groundMatLM]) gm.colorNode = gm.colorNode.mul(BOWL_SHADE);
   groundMatLM.emissiveNode = groundMatLM.colorNode.mul(coolT.mul(LM_COOL)
     .add(vec3(...mb.tint).mul(lmDecode(pk.x, mb).mul(LMU.brazierL).add(lmDecode(pk.y, mb).mul(LMU.brazierR))).mul(LM_WARM)));
   // Dynamic objects (boulders, fragments, loose stones): the light coming up from the ground beneath them, read from the
@@ -780,14 +794,16 @@ try {
     const parts = Object.fromEntries(brazierMeshes.filter(m => m.name.startsWith('Brazier_' + side + '_')).map(m => [m.name.split('_')[2], m]));
     const x = parts.Bowl.position.x, z = parts.Bowl.position.z, y = parts.Bowl.position.y;   // stands on the sculpted terrain
     const coalU = uniform(1.0), coalMat = coalsMaterial(coalU);
-    // Only the stand casts a hard shadow: a point light cannot render the soft shadow of a bowl full of flames; the ground
-    // shader darkens the brazier's foot softly instead (BRAZIER_FOOT).
-    for (const [k, m] of Object.entries(parts)) { m.material = k === 'Coals' ? coalMat : bronzeMat; m.castShadow = k === 'Stand'; m.receiveShadow = true; }
+    // The bowl and the stand cast shadows (the fire cannot light the ground through the bronze); the flames are a wide
+    // source, so the shadows are softened (resolution and filter radius below).
+    for (const [k, m] of Object.entries(parts)) { m.material = k === 'Coals' ? coalMat : bronzeMat; m.castShadow = k === 'Stand'; m.receiveShadow = true; }   // the bowl's shadow is computed (BOWL)
+    const bi = side === 'L' ? 0 : 1; BOWL[bi].lip.value.set(x, y + 1.47, z);
     const light = new THREE.PointLight('#ff8a3c', 28, 0, 2); light.position.set(x, y + 2.1, z); scene.add(light);
     if (PARAMS.get('bshadow') !== '0') {                                          // Phase 5: both braziers cast shadows (512 px per cube face)
-      light.castShadow = true; light.shadow.mapSize.set(512, 512); light.shadow.bias = -0.002; light.shadow.radius = 4;   // softened
+      const bres = +(PARAMS.get('bres') ?? 256), brad = +(PARAMS.get('brad') ?? 8);   // wide flames: soft shadows       // ?bres= ?brad= to compare softness
+      light.castShadow = true; light.shadow.mapSize.set(bres, bres); light.shadow.bias = -0.002; light.shadow.radius = brad;
       light.shadow.camera.near = 0.2; light.shadow.camera.far = 30; }
-    braziers.push({ x, y: y + 1.38, z, light, coalU, lightBase: light.position.clone(), seed: Math.random() * 100, flare: 0, fl: 1 });
+    braziers.push({ x, y: y + 1.38, z, light, coalU, bowl: BOWL[bi], lightBase: light.position.clone(), seed: Math.random() * 100, flare: 0, fl: 1 });
   }
   let braziersOn = true;
   // ---------------- living fire (Phase 5): one signal per brazier drives its light (intensity, colour, position), flames,
@@ -1345,6 +1361,7 @@ try {
         b.light.position.set(b.lightBase.x + (vnoise3(time * 2.3, b.seed, 5) - 0.5) * 0.12, b.lightBase.y + b.flare * 0.25,
           b.lightBase.z + (vnoise3(time * 2.3, b.seed, 6) - 0.5) * 0.12);
       } else { b.light.color.copy(COL_V04); b.light.position.copy(b.lightBase); }
+      b.bowl.src.value.set(b.x, b.y + 0.42 + b.flare * 0.2, b.z); b.bowl.rs.value = 0.26 + b.flare * 0.15;   // the flame body follows the fire
       if (!braziersOn) { b.coalU.value = 0.06; continue; }                            // embers barely glowing
       b.coalU.value = fl;                                                             // coals glow with the fire
       for (let i = 0, nf = Math.max(1, Math.round((DENS > 1 ? 10 : 4) * (livingFire ? fl : 1))); i < nf; i++) {
