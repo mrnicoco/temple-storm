@@ -961,7 +961,7 @@ try {
   const VF = { invProj: uniform(new THREE.Matrix4()), camWorld: uniform(new THREE.Matrix4()), camPos: uniform(new THREE.Vector3()),
     brz: [0, 1].map(() => uniform(new THREE.Vector4(0, -100, 0, 0))), brzCol: uniform(new THREE.Color('#ff8a3c')),
     flashDir: uniform(new THREE.Vector3(0, 1, 0)), flash: uniform(0), amb: uniform(new THREE.Color()), jitter: uniform(0.5),
-    scat: uniform(+(PARAMS.get('vscat') ?? 0.3)), mist: uniform(+(PARAMS.get('vmist') ?? 0.04)) };
+    scat: uniform(+(PARAMS.get('vscat') ?? 0.6)), mist: uniform(+(PARAMS.get('vmist') ?? 0.08)) };   // marked (user's choice)
   const mkVol = () => { const s = new THREE.Storage3DTexture(FX, FY, FZ); s.type = THREE.HalfFloatType; s.format = THREE.RGBAFormat; return s; };
   const scatT = [mkVol(), mkVol()], integTex = mkVol(); let vfPing = 0, vfFrame = 0;
   const sliceDepth = s => float(FNEAR).mul(pow(float(FFAR / FNEAR), s.div(FZ)));
