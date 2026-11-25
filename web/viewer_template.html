@@ -850,13 +850,15 @@ try {
   const nearRain = new THREE.Mesh(nrGeo, nrMat); nearRain.frustumCulled = false; nearRain.renderOrder = 4; scene.add(nearRain);
   // Mid-distance layers: thin streaks scrolling on two cylinders around the camera (parallax); the fog fades them.
   function rainSheet(radius, speed, cols) {
-    const m = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.BackSide });
+    // Additive: no scene fog (it would ADD the fog colour behind the layer: a visible boundary 14 / 28 m from the camera);
+    // the light is attenuated by the fog's transmittance instead, i.e. it fades to black.
+    const m = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.BackSide, fog: false });
     const q = uv(), xs = q.x.mul(cols).add(q.y.mul(rainU.wind.x.mul(0.08))), col = xs.floor();
     const h = col.mul(12.9898).sin().mul(43758.5453).fract();
     const s = q.y.mul(5.0).add(time.mul(speed)).add(h.mul(7.0)).fract();
     const streak = smoothstep(0.0, 0.03, s).mul(oneMinus(smoothstep(0.03, 0.35, s))).mul(h.greaterThan(0.35).select(1.0, 0.0));
     const line = oneMinus(xs.fract().sub(0.5).abs().mul(2.0)).pow(24.0);
-    m.colorNode = vec3(0.55, 0.62, 0.75).mul(streak.mul(line)).mul(rainU.flash.mul(3.0).add(0.08)).mul(RAINL.level);
+    m.colorNode = vec3(0.55, 0.62, 0.75).mul(streak.mul(line)).mul(rainU.flash.mul(3.0).add(0.08)).mul(RAINL.level).mul(oneMinus(heightFogFactor));
     const mesh = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, 34, 48, 1, true), m); mesh.renderOrder = 3; scene.add(mesh); return mesh;
   }
   const rainSheets = [rainSheet(14, 0.55, 220), rainSheet(28, 0.4, 340)];
@@ -894,7 +896,7 @@ try {
   fbTex.wrapS = fbTex.wrapT = THREE.ClampToEdgeWrapping; fbTex.needsUpdate = true;
   const WIND_U = uniform(0.0);
   function flameMaterial(flU, phase, speed) {
-    const m = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide });
+    const m = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, fog: false });   // additive: no fog colour added
     const q = uv(), hs = flU.mul(0.35).add(0.7);                                  // a flare stretches the flames
     const y = q.y.div(hs), x = q.x.sub(WIND_U.mul(y.mul(y)).mul(0.12));              // the wind bends the tips
     const fr = time.mul(FB.fps * speed).add(phase), f0 = fr.floor().mod(FB.frames), f1 = f0.add(1).mod(FB.frames), w = fr.fract();
@@ -906,7 +908,7 @@ try {
     c = mix(c, vec3(0.95, 0.25, 0.02), smoothstep(0.25, 0.5, tt));
     c = mix(c, vec3(1.0, 0.62, 0.12), smoothstep(0.5, 0.75, tt));
     c = mix(c, vec3(1.0, 0.82, 0.42), smoothstep(0.75, 1.0, tt));                     // golden core, not white
-    m.colorNode = c.mul(1.5).mul(inside);
+    m.colorNode = c.mul(1.5).mul(inside).mul(oneMinus(heightFogFactor));                 // fades to black in the fog
     return m;
   }
   // Heat shimmer (Phase 5.4): a plane above each fire re-reads the rendered image with a rising noise offset.
