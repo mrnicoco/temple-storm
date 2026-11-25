@@ -110,6 +110,9 @@ const PARAMS = new URLSearchParams(location.search);
 const DEMO = PARAMS.has('demo');
 const DEMO_MODE = PARAMS.get('demo') || 'ground';            // ?demo (stone close-up) or ?demo=impact
 
+// Where the scene and textures live when they are not embedded: '../build/' in development; a version folder's
+// build (tools/build_version.py) sets it to 'assets/' (from v04, each file under the 25 MiB per-file limit).
+const ASSET_BASE = '__ASSET_BASE__'.startsWith('__') ? '../build/' : '__ASSET_BASE__';
 const DATA = { glb: '__GLB__', granite: '__TEX_GRANITE__', graniteRH: '__TEX_GRANITE_RH__', weather: '__TEX_WEATHER__', lime: '__TEX_LIME__', limeRH: '__TEX_LIME_RH__',
   grass: '__TEX_GRASS__', grassRH: '__TEX_GRASS_RH__', dirt: '__TEX_DIRT__', dirtRH: '__TEX_DIRT_RH__',
   scree: '__TEX_SCREE__', screeRH: '__TEX_SCREE_RH__', rock: '__TEX_ROCK__', rockRH: '__TEX_ROCK_RH__', splat: '__TEX_SPLAT__', hollow: '__TEX_HOLLOW__' };
@@ -423,7 +426,7 @@ try {
   setMsg('Loading the granite…'); await nextFrame();
   const texLoader = new THREE.TextureLoader();
   const loadTex = (b64, file, srgb) => new Promise((res, rej) => texLoader.load(
-    b64.length > 64 ? 'data:image/' + (file.endsWith('.png') ? 'png' : 'jpeg') + ';base64,' + b64 : (PARAMS.get('tex') || '../build/') + file,
+    b64.length > 64 ? 'data:image/' + (file.endsWith('.png') ? 'png' : 'jpeg') + ';base64,' + b64 : (PARAMS.get('tex') || ASSET_BASE) + file,
     t => { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 8; t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace; res(t); }, undefined, rej));
   const [graniteTex, graniteRHTex, weatherTex, limeTex, limeRHTex] = await Promise.all([loadTex(DATA.granite, 'granite_color.jpg', true), loadTex(DATA.graniteRH, 'granite_rh.jpg', false), loadTex(DATA.weather, 'weather.jpg', false), loadTex(DATA.lime, 'limestone_color.jpg', true), loadTex(DATA.limeRH, 'limestone_rh.jpg', false)]);
   const GRANITE_TILE = 0.45;                      // metres per texture tile
@@ -591,7 +594,7 @@ try {
     for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
     glbBuffer = buf.buffer;
   } else {
-    glbBuffer = await (await fetch(PARAMS.get('glb') || '../build/storm_ruins.glb')).arrayBuffer();
+    glbBuffer = await (await fetch(PARAMS.get('glb') || ASSET_BASE + 'storm_ruins.glb')).arrayBuffer();
   }
   // The scene geometry is Draco-compressed at export (21 MB -> 5 MB); decoder from the same CDN as three.js.
   const draco = new DRACOLoader().setDecoderPath('https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/libs/draco/gltf/');
