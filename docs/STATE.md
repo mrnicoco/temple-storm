@@ -56,6 +56,7 @@ Short, living status of the project. Update it every time a phase starts or clos
 | 2026-11-25 | 7 | Volumetric light rebuilt on a **froxel grid** (Wronski/Hillaire) after the fog-boundary review; dosage scat 0.6, rain mist 0.08. **SSR kept** for puddles despite ~7.5 ms (MRT cost), user's choice over a planar or analytic fallback. |
 | 2026-11-25 | 8 | Broken faces in **fresh, lighter, crystalline granite**; **large fragments break once more**; **all debris stays until Reset** (sleeping bodies, oldest frozen out of the simulation beyond a cap). |
 | 2026-11-25 | 9 | Grass **20-50 cm with occasional tall tufts**; **temple frozen** (boulders chip and bounce, nothing topples); **no optimisation pass first** (grass directly). |
+| 2026-11-25 | 10 | Intro as **one continuous flight** (<45 s, no clipping); beyond the map **near hills and far mountains**; free camera (WASD, arrows) **stops against the temple's stones**, kept in the map and above the ground. |
 
 ## Working setup
 
