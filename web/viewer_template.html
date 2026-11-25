@@ -363,6 +363,7 @@ const sfx = (() => {
 
 // ---------------- terrain height grid ----------------
 let grid = new Float32Array(T_N * T_N), vgi = null;
+const smoothstepJS = (a, b, x) => { const u = Math.min(1, Math.max(0, (x - a) / (b - a))); return u * u * (3 - 2 * u); };
 function heightAt(x, z) {
   const gx = clamp((x + T_HALF) / T_STEP, 0, T_N - 1.001), gz = clamp((z + T_HALF) / T_STEP, 0, T_N - 1.001);
   const ix = Math.floor(gx), iz = Math.floor(gz), fx = gx - ix, fz = gz - iz, k = iz * T_N + ix;
@@ -491,7 +492,7 @@ try {
     }
   };
 
-  const camera = new THREE.PerspectiveCamera(38, innerWidth / innerHeight, 0.1, 700);
+  const camera = new THREE.PerspectiveCamera(38, innerWidth / innerHeight, 0.1, 2000);   // far: the endless land (Phase 10)
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true; controls.dampingFactor = 0.06;
   controls.minDistance = 4; controls.maxDistance = 75; controls.maxPolarAngle = 1.48;
@@ -1291,7 +1292,7 @@ try {
   const VF = { invProj: uniform(new THREE.Matrix4()), camWorld: uniform(new THREE.Matrix4()), camPos: uniform(new THREE.Vector3()),
     brz: [0, 1].map(() => uniform(new THREE.Vector4(0, -100, 0, 0))), brzCol: uniform(new THREE.Color('#ff8a3c')),
     flashDir: uniform(new THREE.Vector3(0, 1, 0)), flash: uniform(0), amb: uniform(new THREE.Color()), jitter: uniform(0.5),
-    scat: uniform(+(PARAMS.get('vscat') ?? 0.6)), mist: uniform(+(PARAMS.get('vmist') ?? 0.08)) };   // marked (user's choice)
+    edge: uniform(0.035), scat: uniform(+(PARAMS.get('vscat') ?? 0.6)), mist: uniform(+(PARAMS.get('vmist') ?? 0.08)) };   // marked (user's choice)
   const mkVol = () => { const s = new THREE.Storage3DTexture(FX, FY, FZ); s.type = THREE.HalfFloatType; s.format = THREE.RGBAFormat; return s; };
   const scatT = [mkVol(), mkVol()], integTex = mkVol(); let vfPing = 0, vfFrame = 0;
   const sliceDepth = s => float(FNEAR).mul(pow(float(FFAR / FNEAR), s.div(FZ)));
@@ -1317,7 +1318,7 @@ try {
       .add(VF.mist.mul(mistR).mul(P.y.negate().div(3.0).exp().min(1.0)))
       // World edge: the terrain stops at 65 m; a dense ring (42-62 m, thinning with height) veils the far ground and the low
       // sky through the same volume, so they reach the same colour at the horizon (no line where the world ends).
-      .add(smoothstep(42.0, 62.0, P.x.abs().max(P.z.abs())).mul(0.12).mul(P.y.negate().div(35.0).exp().min(1.0)));
+      .add(smoothstep(42.0, 62.0, P.x.abs().max(P.z.abs())).mul(VF.edge).mul(P.y.negate().div(35.0).exp().min(1.0)));   // lighter since the land goes on (Phase 10)
     const V = normalize(P.sub(VF.camPos));
     let L = VF.amb.mul(1.0);                                                    // ambient: thick fog tends to the night mist colour
     for (const b of VF.brz) {
@@ -1375,6 +1376,47 @@ try {
   let braziersOn = true, shadowTurn = 0;
   runVolFog();                                                                   // first fill, before the warm-up renders
   scene.fogNode = volFogNode;
+
+  // ---------------- endless land (Phase 10) ----------------
+  // A mesh around the 130 m terrain out to ~1.5 km: its inner edge follows the terrain's heights along the boundary (every
+  // physics-grid step), then near hills, then ridged mountains from ~400 m. Gentle slopes take the distant grass colour, steep
+  // or high ones rock; beyond the 80 m froxel grid it fades into the low sky colour (silhouettes in the storm).
+  const landMesh = (() => {
+    const hs = (x, z) => { const s = Math.sin(x * 127.1 + z * 311.7) * 43758.5453; return s - Math.floor(s); };
+    const vn = (x, z) => { const xi = Math.floor(x), zi = Math.floor(z), fx = x - xi, fz = z - zi, ux = fx * fx * (3 - 2 * fx), uz = fz * fz * (3 - 2 * fz);
+      return lerp(lerp(hs(xi, zi), hs(xi + 1, zi), ux), lerp(hs(xi, zi + 1), hs(xi + 1, zi + 1), ux), uz); };
+    const fbm = (x, z, o) => { let a = 0, w = 0.5, f = 1; for (let i = 0; i < o; i++) { a += w * vn(x * f, z * f); w *= 0.5; f *= 2.03; } return a; };
+    const ridge = (x, z) => { let a = 0, w = 0.5, f = 1; for (let i = 0; i < 5; i++) { a += w * (1 - Math.abs(vn(x * f, z * f) * 2 - 1)); w *= 0.5; f *= 2.1; } return a; };
+    const outer = []; for (let s = 1.0, d = T_HALF; d < 1500; s *= 1.09) { d += s; outer.push(d); }
+    const inner = []; for (let i = 0; i < T_N; i++) inner.push(-T_HALF + i * T_STEP);
+    const xs = [...outer.slice().reverse().map(v => -v), ...inner, ...outer], n = xs.length;
+    const pos = new Float32Array(n * n * 3), idx = [];
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+      const x = xs[i], z = xs[j], m = Math.max(Math.abs(x), Math.abs(z)), d = Math.max(0, m - T_HALF);
+      const hEdge = heightAt(clamp(x, -T_HALF, T_HALF), clamp(z, -T_HALF, T_HALF));
+      let h = d <= 0.001 ? hEdge - 0.02 : lerp(hEdge, 3.0, smoothstepJS(0, 120, d))
+        + (fbm(x * 0.012, z * 0.012, 4) - 0.35) * 28 * smoothstepJS(10, 160, d)
+        + Math.pow(Math.max(0, ridge(x * 0.0022 + 3.1, z * 0.0022 - 1.7) - 0.45), 1.5) * 620 * smoothstepJS(350, 900, d);
+      pos.set([x, h, z], (j * n + i) * 3);
+    }
+    for (let j = 0; j < n - 1; j++) for (let i = 0; i < n - 1; i++) {
+      const cx = (xs[i] + xs[i + 1]) / 2, cz = (xs[j] + xs[j + 1]) / 2;
+      if (Math.abs(cx) < T_HALF && Math.abs(cz) < T_HALF) continue;                 // the hole: the real terrain is there
+      const a = j * n + i, b = a + 1, c = a + n, e = c + 1; idx.push(a, c, b, b, c, e);
+    }
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setIndex(idx); g.computeVertexNormals();
+    const m = new THREE.MeshStandardNodeMaterial({ fog: false });
+    const P = positionWorld, slope = oneMinus(normalWorld.y), macro = mx_noise_float(vec3(P.x.mul(0.01), 0.0, P.z.mul(0.01))).mul(0.5).add(0.5);
+    const grassC = vec3(0.238, 0.228, 0.152).mul(mix(float(0.7), float(1.05), macro)), rockC = vec3(0.16, 0.155, 0.15);
+    m.colorNode = mix(grassC, rockC, smoothstep(0.25, 0.55, slope).max(smoothstep(60.0, 160.0, P.y))).mul(mix(float(1.0), float(0.75), WET));
+    m.roughnessNode = float(0.95); m.metalnessNode = float(0.0);
+    m.outputNode = Fn(() => {
+      const I = froxelAt(positionView), e = oneMinus(positionView.length().sub(80.0).max(0.0).mul(-0.0022).exp());
+      return vec4(mix(output.rgb.mul(I.w).add(I.xyz), cvec('#1c2430').mul(I.w).add(I.xyz), e), output.a);
+    })();
+    const mesh = new THREE.Mesh(g, m); mesh.frustumCulled = false; mesh.castShadow = mesh.receiveShadow = false; scene.add(mesh);
+    return mesh;
+  })();
   // ---------------- living fire (Phase 5): one signal per brazier drives its light (intensity, colour, position), flames,
   // embers, coals, bloom and baked glow. Lively character (user's choice): breathing + variations + crackle + random flares.
   let livingFire = true;
