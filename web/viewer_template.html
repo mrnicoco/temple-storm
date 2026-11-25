@@ -400,6 +400,34 @@ try {
   })();
   scene.fogNode = fog(HFOG.color, heightFogFactor);
   const additiveFogMats = [];                                             // additive materials: transmittance only (fade to black)
+  // ---------------- wet surfaces (Phase 7.3) ----------------
+  // Wet stone darkens (water fills the pores) and turns glossy (a smooth film). Sheltered upward faces stay dry (the rain
+  // occlusion map: no rain under the architraves); vertical faces get wet anyway (wind-slanted rain) and carry run-off streaks.
+  const OCCE = await (await fetch(ASSET_BASE + 'rain_occ.json', { cache: 'no-cache' })).json();
+  const occTexE = await new THREE.TextureLoader().loadAsync(ASSET_BASE + 'rain_occ.png');
+  occTexE.wrapS = occTexE.wrapT = THREE.ClampToEdgeWrapping; occTexE.colorSpace = THREE.NoColorSpace;
+  const WET = uniform(1.0);
+  const wetAt = (shelter = true) => {
+    const P = positionWorld, up = normalWorld.y.clamp(0.0, 1.0);
+    let w = WET.mul(mix(float(0.6), float(1.0), up));
+    if (shelter) {
+      const ouv = vec2(P.x.add(OCCE.half), P.z.add(OCCE.half)).div(OCCE.half * 2);
+      const inG = ouv.x.greaterThan(0.0).and(ouv.x.lessThan(1.0)).and(ouv.y.greaterThan(0.0)).and(ouv.y.lessThan(1.0));
+      const covered = inG.and(P.y.lessThan(texture(occTexE, ouv).x.mul(OCCE.hmax).sub(0.2))).select(1.0, 0.0);
+      w = w.mul(oneMinus(covered.mul(smoothstep(0.3, 0.8, up)).mul(0.9)));
+    }
+    return w;
+  };
+  const streaksAt = () => {
+    const P = positionWorld;
+    return smoothstep(0.55, 0.85, mx_noise_float(vec3(P.x.mul(7.0).add(P.z.mul(7.0)), P.y.mul(0.35), P.z.mul(3.0))).mul(0.5).add(0.5))
+      .mul(oneMinus(normalWorld.y.abs())).mul(WET);
+  };
+  const applyWet = (m, k = 1.0, shelter = true) => {
+    const w = wetAt(shelter).mul(k), s = streaksAt();
+    m.colorNode = m.colorNode.mul(mix(float(1.0), float(0.6), w)).mul(oneMinus(s.mul(0.15)));
+    m.roughnessNode = mix(m.roughnessNode, float(0.12), w.mul(0.8).add(s.mul(0.15)).clamp(0.0, 0.95));
+  };
 
   const camera = new THREE.PerspectiveCamera(38, innerWidth / innerHeight, 0.1, 700);
   const controls = new OrbitControls(camera, renderer.domElement);
@@ -526,6 +554,7 @@ try {
     m.roughnessNode = tclamp(float(0.8).add(rough.mul(0.12)).add(grime.mul(0.06)).add(lichen.mul(0.05)).sub(wear.mul(0.04)), 0.7, 0.98);
     m.metalnessNode = float(0);
     m.normalNode = bumpFrom(relief, 1.2);
+    applyWet(m);                                                                         // Phase 7.3
     return m;
   }
   const stoneMat = graniteMaterial();
@@ -560,6 +589,7 @@ try {
       const coarse = triplanarTextures(texture(limeRHTex), null, null, s.mul(0.3)).y;
       m.normalNode = bumpFrom(rhS.y.mul(0.7).add(coarse.mul(1.2)), 1.8);
     }
+    applyWet(m, 1.0, false);                                                             // Phase 7.3
     return m;
   }
   const rockMat = limestoneMaterial(), chunkMat = limestoneMaterial({ fresh: true }), cliffMat = limestoneMaterial({ streaks: true });
@@ -616,6 +646,7 @@ try {
     m.roughnessNode = tclamp(rough, 0.35, 1.0);
     m.metalnessNode = float(0);
     m.normalNode = bumpFrom(height.mul(0.7).mul(oneMinus(mud.mul(0.7))), 1.0);
+    applyWet(m, 0.6, false);                                                             // Phase 7.3 (no shelter map: 16-sampler limit)
     return m;
   }
   const groundMat = groundMaterial();
@@ -842,6 +873,10 @@ try {
   if (PARAMS.get('raindbg') === '1') nrMat.colorNode = vec3(2.0, 0.2, 0.2);   // test: constant colour, no lighting or shelter
   if (nrMat.userData.dbg) nrMat.colorNode = nrMat.userData.dbg;
   const nearRain = new THREE.Mesh(nrGeo, nrMat); nearRain.frustumCulled = false; nearRain.renderOrder = 4; scene.add(nearRain);
+  // Drips (Phase 7.3): water running off the beams and capitals falls from their lower edges (scene/drips.py).
+  const DRIPS = (await (await fetch(ASSET_BASE + 'drips.json', { cache: 'no-cache' })).json()).points;
+  const drips = new GPUParticles(1500, { additive: true, stretch: 0.03, gravity: 9.8, drag: 0, order: 2 });
+  if (!drips.sprite.parent) scene.add(drips.sprite);
   // Mid-distance layers: thin streaks scrolling on two cylinders around the camera (parallax); the fog fades them.
   function rainSheet(radius, speed, cols) {
     // Additive: no scene fog (it would ADD the fog colour behind the layer: a visible boundary 14 / 28 m from the camera);
@@ -1785,7 +1820,11 @@ try {
     }
     mistTimer -= dt; if (mistTimer <= 0) { spawnMist(); mistTimer = 0.9; }
     const light = 1 + flash * 1.4;
-    HFOG.color.value.copy(scene.fog.color).multiplyScalar(HFOG.dim); RAINL.level.value = rainLevel;   // unlit night mist is as dark as the land
+    HFOG.color.value.copy(scene.fog.color).multiplyScalar(HFOG.dim); RAINL.level.value = rainLevel;
+    WET.value = atmosphere ? Math.min(1, rainLevel / 0.6) : 0;                       // wet with the rain; dry in the v06 comparison
+    if (atmosphere && DRIPS.length && Math.random() < dt * 40 * WET.value) for (let n = 1 + (Math.random() * 2 | 0); n > 0; n--) {   // ~40 drips/s
+      const q = DRIPS[Math.random() * DRIPS.length | 0];
+      drips.emit(q[0] + rand(-0.03, 0.03), q[1], q[2] + rand(-0.03, 0.03), 0, -0.2, 0, rand(0.6, 1.4), 0.012, 0.01, 0.55, 0.6, 0.7, 1); }   // unlit night mist is as dark as the land
     for (const s of rainSheets) s.position.set(camera.position.x, camera.position.y + 4, camera.position.z);
     braziers.forEach((b, i) => RAINL.brz[i].value.set(b.light.position.x, b.light.position.y, b.light.position.z, b.light.intensity * 0.12));
     simClock += dt; P_dt.value = dt; P_wind.value.copy(wind); P_fog.value = scene.fog.density;
