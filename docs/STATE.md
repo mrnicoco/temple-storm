@@ -7,8 +7,8 @@ Short, living status of the project. Update it every time a phase starts or clos
 | | |
 |---|---|
 | Latest validated version | `v05-living-lights` (tag), folder `~/blender_bake_demo/temple_storm/v05_living_lights/` |
-| Phase in progress | None |
-| Next phase | Phase 6 (see docs/PLAN.md) |
+| Phase in progress | Phase 6 — Realistic lightning (`v06-lightning`), branch `phase/06-lightning` |
+| Next phase | Phase 6 — Realistic lightning (`v06-lightning`) |
 | Open decisions for the next phase | To be asked at the start of Phase 6 |
 | Public site | https://temple-storm.pages.dev (Cloudflare Pages project `temple-storm`, deployed from `site/` by `.github/workflows/deploy.yml`) |
 
