@@ -75,7 +75,7 @@ body.free #hint{opacity:1}
     <button class="b" id="bStrike">Lightning<kbd>L</kbd></button>
     <button class="b" id="bReset">Reset ruins<kbd>R</kbd></button>
     <button class="b" id="bTemple" style="grid-column:1/-1">Strike the temple<kbd>T</kbd></button>
-    <button class="b" id="bStone">Baked light (v04)<kbd>C</kbd></button>
+    <button class="b" id="bStone">Living fire (v05)<kbd>C</kbd></button>
     <button class="b" id="bDensity">Dense particles<kbd>D</kbd></button>
     <button class="b" id="bPerf">Stats<kbd>P</kbd></button>
     <button class="b" id="bReplay" style="grid-column:1/-1">Replay flythrough</button>
@@ -108,7 +108,7 @@ import * as RAPIER_NS from 'rapier';
 const RAPIER = RAPIER_NS.default ?? RAPIER_NS;
 const PARAMS = new URLSearchParams(location.search);
 const DEMO = PARAMS.has('demo');
-const DEMO_MODE = PARAMS.get('demo') || 'colonnade';            // ?demo (stone close-up) or ?demo=impact
+const DEMO_MODE = PARAMS.get('demo') || 'brazier';            // ?demo (stone close-up) or ?demo=impact
 
 // Where the scene and textures live when they are not embedded: '../build/' in development; a version folder's
 // build (tools/build_version.py) sets it to 'assets/' (from v04, each file under the 25 MiB per-file limit).
@@ -589,12 +589,13 @@ try {
 
   // ---------------- baked lighting (Phase 4): one lightmap per source, each scaled live by its source ----------------
   const LM_SOURCES = ['moon', 'sky', 'brazierL', 'brazierR'];
-  const LM_META = await (await fetch(ASSET_BASE + 'lightmaps.json')).json();
+  const LM_META = await (await fetch(ASSET_BASE + 'lightmaps.json', { cache: 'no-cache' })).json();   // always revalidate: it changes with each bake
   const lmTex = {};
-  const lmFiles = [...LM_SOURCES.map(s => ['temple', s]), ['terrain', 'moon'], ['terrain', 'sky'], ['terrain', 'braziers']];
+  const lmFiles = [...LM_SOURCES.map(s => ['temple', s]), ['terrain', 'cool'], ['terrain', 'braziers']];
   await Promise.all(lmFiles.map(([tg, s]) => loadTex('', `lm_${tg}_${s}.jpg`, false).then(x => {
     x.wrapS = x.wrapT = THREE.ClampToEdgeWrapping; x.flipY = tg === 'terrain'; x.needsUpdate = true; lmTex[`${tg}_${s}`] = x; })));
   const LMU = Object.fromEntries(LM_SOURCES.map(s => [s, uniform(1.0)]));          // live scale of each source (1 = as baked)
+  const LMU_COOL_T = uniform(1.0);   // terrain: moon + sky in one map (16-sampler limit), scaled by their weighted live factors
   // Artistic gains on the baked light (1 = physical), chosen at the Phase 4 review: cool fill physical, warm brazier bounce x4.
   const LM_COOL = uniform(parseFloat(PARAMS.get('lmcool') || '1')), LM_WARM = uniform(parseFloat(PARAMS.get('lmwarm') || '4'));
   const lmDecode = (e, m) => exp2(e.mul(Math.log2(1 + m.k * m.lmax))).sub(1).div(m.k);   // log-decoded, see scene/bake_light.py
@@ -606,12 +607,13 @@ try {
   // Terrain: WebGPU allows 16 samplers per shader, so both braziers (luminance, R and G) and the hollows mask (B) share one texture.
   const tuv = vec2(positionWorld.x.add(65).div(130), positionWorld.z.negate().add(65).div(130));
   const pk = texture(lmTex.terrain_braziers, tuv), mb = LM_META.lm_terrain_braziers;
+  const coolT = lmDecode(texture(lmTex.terrain_cool, tuv).xyz, LM_META.lm_terrain_cool).mul(LMU_COOL_T);
   const groundMatLM = groundMaterial({ packed: pk });
-  groundMatLM.emissiveNode = groundMatLM.colorNode.mul(lmSum('terrain', tuv, ['moon', 'sky']).mul(LM_COOL)
+  groundMatLM.emissiveNode = groundMatLM.colorNode.mul(coolT.mul(LM_COOL)
     .add(vec3(...mb.tint).mul(lmDecode(pk.x, mb).mul(LMU.brazierL).add(lmDecode(pk.y, mb).mul(LMU.brazierR))).mul(LM_WARM)));
   // Dynamic objects (boulders, fragments, loose stones): the light coming up from the ground beneath them, read from the
   // terrain lightmap at their position (half the hemisphere sees the ground), so they match their baked surroundings.
-  const groundBounce = lmSum('terrain', tuv, ['moon', 'sky']).mul(LM_COOL)
+  const groundBounce = coolT.mul(LM_COOL)
     .add(vec3(...mb.tint).mul(lmDecode(pk.x, mb).mul(LMU.brazierL).add(lmDecode(pk.y, mb).mul(LMU.brazierR))).mul(LM_WARM)).mul(0.5);
   for (const mt of [rockMat, chunkMat, stoneMat]) mt.emissiveNode = mt.colorNode.mul(groundBounce);
 
@@ -749,11 +751,31 @@ try {
     for (let k = 0; k < 3; k++) { const a = k * 2.094, leg = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.05, 1.2, 6), metal);
       leg.position.set(Math.cos(a) * 0.32, 0.55, Math.sin(a) * 0.32); leg.rotation.set(Math.sin(a) * 0.25, 0, -Math.cos(a) * 0.25); g.add(leg); }
     g.traverse(o => { if (o.isMesh) o.castShadow = true; });
+    bowl.castShadow = rim.castShadow = coal.castShadow = false;   // the flames overflow the bowl: no hard black disc at its foot; the legs keep their shadows
     g.position.set(x, y, z); scene.add(g);
     const light = new THREE.PointLight('#ff8a3c', 28, 0, 2); light.position.set(x, y + 2.1, z); scene.add(light);
-    braziers.push({ x, y: y + 1.38, z, light, seed: Math.random() * 100 });
+    if (PARAMS.get('bshadow') !== '0') {                                          // Phase 5: both braziers cast shadows (512 px per cube face)
+      light.castShadow = true; light.shadow.mapSize.set(512, 512); light.shadow.bias = -0.002;
+      light.shadow.camera.near = 0.2; light.shadow.camera.far = 30; }
+    braziers.push({ x, y: y + 1.38, z, light, coal, lightBase: light.position.clone(), seed: Math.random() * 100, flare: 0, fl: 1 });
   }
   let braziersOn = true;
+  // ---------------- living fire (Phase 5): one signal per brazier drives its light (intensity, colour, position), flames,
+  // embers, coals, bloom and baked glow. Lively character (user's choice): breathing + variations + crackle + random flares.
+  let livingFire = true;
+  const FIRE = { base: 0.8, slow: [0.55, 0.10], med: [3.2, 0.12], crackle: [17, 0.05], flareRate: 0.9, flareAmp: [0.25, 0.5], flareAttack: 0.07, flareDecay: 0.45 };
+  const COL_DIM = new THREE.Color('#ff4a12'), COL_BRIGHT = new THREE.Color('#ffb54a'), COL_V04 = new THREE.Color('#ff8a3c');
+  function fireSignal(b, time, dt) {
+    if (!livingFire) { b.flare = 0; return 0.78 + 0.22 * vnoise3(time * 7, b.seed, 0) + 0.08 * Math.sin(time * 31 + b.seed); }   // v04
+    if (Math.random() < dt * FIRE.flareRate) { b.flareTarget = rand(...FIRE.flareAmp); b.flareT = 0; b.burst = true; }
+    if (b.flareT !== undefined) {
+      b.flareT += dt; const ft = b.flareT;
+      b.flare = ft < FIRE.flareAttack ? b.flareTarget * ft / FIRE.flareAttack : b.flareTarget * Math.exp(-(ft - FIRE.flareAttack) / FIRE.flareDecay);
+      if (ft > 3) b.flareT = undefined;
+    } else b.flare = 0;
+    const n = (f, k) => (vnoise3(time * f, b.seed, k) - 0.5) * 2;
+    return Math.max(0.4, FIRE.base + n(FIRE.slow[0], 1) * FIRE.slow[1] + n(FIRE.med[0], 2) * FIRE.med[1] + n(FIRE.crackle[0], 3) * FIRE.crackle[1] + b.flare);
+  }
 
   // ---------------- physics world ----------------
   let world, terrainCollider = null;
@@ -1145,7 +1167,6 @@ try {
   function setLightmaps(on) {
     lmOn = on; terrain.material = on ? groundMatLM : groundMat;
     for (const sm of staticMergedRef.meshes) sm.material = on ? staticMatLM : staticMat;
-    $('bStone').textContent = ''; $('bStone').append(on ? 'Baked light (v04)' : 'No baked light (v03)', Object.assign(document.createElement('kbd'), { textContent: 'C' }));
     cmpEl.textContent = on ? 'After: baked light (v04)' : 'Before: no baked light (v03)'; cmpEl.classList.add('show');
     clearTimeout(cmpTimer); cmpTimer = setTimeout(() => cmpEl.classList.remove('show'), 1800);
   }
@@ -1153,13 +1174,19 @@ try {
     braziersOn = !braziersOn; cmpEl.textContent = braziersOn ? 'Braziers lit' : 'Braziers out'; cmpEl.classList.add('show');
     clearTimeout(cmpTimer); cmpTimer = setTimeout(() => cmpEl.classList.remove('show'), 1800);
   }
-  $('bStone').onclick = () => setLightmaps(!lmOn);
+  function setLivingFire(on) {
+    livingFire = on;
+    $('bStone').textContent = ''; $('bStone').append(on ? 'Living fire (v05)' : 'Simple flicker (v04)', Object.assign(document.createElement('kbd'), { textContent: 'C' }));
+    cmpEl.textContent = on ? 'After: living fire (v05)' : 'Before: simple flicker (v04)'; cmpEl.classList.add('show');
+    clearTimeout(cmpTimer); cmpTimer = setTimeout(() => cmpEl.classList.remove('show'), 1800);
+  }
+  $('bStone').onclick = () => setLivingFire(!livingFire);
   $('bPerf').onclick = togglePerf;
   $('sound').onclick = () => { const on = sfx.toggle(); $('sound').textContent = on ? 'Sound on' : 'Sound off'; $('sound').classList.toggle('on', on); };
   addEventListener('keydown', e => {
     if (e.target.tagName === 'INPUT') return;
     const k = e.key.toLowerCase();
-    if (k === 'b') { if (DEMO && DEMO_MODE === 'colonnade') toggleBraziers(); else release(); } else if (k === 'l') triggerStrike(); else if (k === 'r') reset(); else if (k === 't') strikeTemple(); else if (k === 'c') setLightmaps(!lmOn); else if (k === 'd') setDensity(DENS > 1 ? 1 : 10); else if (k === 'p') togglePerf();
+    if (k === 'b') { if (DEMO && (DEMO_MODE === 'colonnade' || DEMO_MODE === 'brazier')) toggleBraziers(); else release(); } else if (k === 'l') triggerStrike(); else if (k === 'r') reset(); else if (k === 't') strikeTemple(); else if (k === 'c') setLivingFire(!livingFire); else if (k === 'k') setLightmaps(!lmOn); else if (k === 'd') setDensity(DENS > 1 ? 1 : 10); else if (k === 'p') togglePerf();
     else if (k === 'escape' && introT >= 0) endIntro();
   });
   const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
@@ -1216,7 +1243,8 @@ try {
     if (DEMO_MODE === 'impact') { camera.position.set(16, 9, -16); controls.target.set(-1, 4, -33); }
     else if (DEMO_MODE === 'stone') DRIFT = { p: [-6.4, 2.2, 9.8], t: [-5.4, 3.0, 4.6], d: [1.1, 0.15, -0.4] };
     else if (DEMO_MODE === 'ground') DRIFT = { p: [9, 1.9, -9], t: [-3, 4.5, -38], d: [3.0, 0.2, 1.0] };   // ground: low tracking shot
-    else DRIFT = { p: [1.35, 2.0, 1.2], t: [0.6, 1.2, 12], d: [0.5, 0.05, 0.3] };          // colonnade (Phase 4)
+    else if (DEMO_MODE === 'colonnade') DRIFT = { p: [1.35, 2.0, 1.2], t: [0.6, 1.2, 12], d: [0.5, 0.05, 0.3] };   // colonnade (Phase 4)
+    else DRIFT = { p: [8.5, 2.6, 13.5], t: [2.8, 0.8, 5.0], d: [0.12, 0.02, 0.08] };        // brazier, nearly fixed (Phase 5)
     if (DRIFT) { camera.position.set(...DRIFT.p); controls.target.set(...DRIFT.t); demoDrift = true; }
     controls.update();
     renderer.domElement.addEventListener('pointerdown', () => { demoDrift = false; }, { once: true });
@@ -1268,7 +1296,8 @@ try {
     updateLightning(dt);
     moon.intensity = 1.1 + flash * 9; moon.color.copy(MOON_COL).lerp(FLASH_COL, clamp(flash, 0, 1));
     hemi.intensity = 0.8 + flash * 3.5;
-    LMU.moon.value = moon.intensity / 1.1; LMU.sky.value = hemi.intensity / 0.8;   // lightning boosts the baked moon and sky
+    LMU.moon.value = moon.intensity / 1.1; LMU.sky.value = hemi.intensity / 0.8;
+    LMU_COOL_T.value = LM_META.lm_terrain_cool.weights.moon * LMU.moon.value + LM_META.lm_terrain_cool.weights.sky * LMU.sky.value;   // lightning boosts the baked moon and sky
     sky.position.copy(camera.position);
     skyU.flash.value = flash; gradeU.flash.value = flash;
     rainU.cam.value.copy(camera.position); rainU.wind.value.copy(wind); rainU.flash.value = flash;
@@ -1278,16 +1307,25 @@ try {
 
     // particle emitters
     for (const b of braziers) {
-      const fl = 0.78 + 0.22 * vnoise3(time * 7, b.seed, 0) + 0.08 * Math.sin(time * 31 + b.seed);
+      const fl = fireSignal(b, time, dt); b.fl = fl;
       b.light.intensity = braziersOn ? 28 * fl * (1 - rainLevel * 0.15) : 0;
       LMU[b.x < 0 ? 'brazierL' : 'brazierR'].value = b.light.intensity / 28;          // baked glow follows the flicker
-      if (!braziersOn) continue;
-      for (let i = 0, nf = DENS > 1 ? 10 : 4; i < nf; i++) {
-        const k = rand(0.6, 1.3);
+      if (livingFire) {                                                              // colour follows intensity; the light follows the flames
+        b.light.color.copy(COL_DIM).lerp(COL_BRIGHT, clamp((fl - 0.55) / 0.8, 0, 1));
+        b.light.position.set(b.lightBase.x + (vnoise3(time * 2.3, b.seed, 5) - 0.5) * 0.12, b.lightBase.y + b.flare * 0.25,
+          b.lightBase.z + (vnoise3(time * 2.3, b.seed, 6) - 0.5) * 0.12);
+      } else { b.light.color.copy(COL_V04); b.light.position.copy(b.lightBase); }
+      if (!braziersOn) { b.coal.material.color.setRGB(0.3, 0.06, 0.01); continue; }
+      b.coal.material.color.setRGB(3 * fl, 0.9 * fl, 0.2 * fl);                     // coals glow with the fire
+      for (let i = 0, nf = Math.max(1, Math.round((DENS > 1 ? 10 : 4) * (livingFire ? fl : 1))); i < nf; i++) {
+        const k = rand(0.6, 1.3) * (livingFire ? 0.75 + 0.25 * fl : 1);
         fire.emit(b.x + rand(-0.28, 0.28), b.y, b.z + rand(-0.28, 0.28), rand(-0.2, 0.2), rand(1.2, 2.4), rand(-0.2, 0.2), rand(0.35, 0.7), rand(0.45, 0.75), 0.08, 2.3 * k, 0.8 * k, 0.18 * k, 0.5);
       }
       if (Math.random() < dt * 9 * (DENS > 1 ? 4 : 1)) embers.emit(b.x + rand(-0.2, 0.2), b.y + 0.3, b.z + rand(-0.2, 0.2), rand(-0.6, 0.6), rand(1.5, 3.5), rand(-0.6, 0.6), rand(1.8, 3.6), 0.09, 0.03, 5, 1.6, 0.35, 1);
+      if (b.burst) { b.burst = false;                                                 // a flare throws a sheaf of embers
+        for (let i = 0; i < (DENS > 1 ? 40 : 14); i++) embers.emit(b.x + rand(-0.25, 0.25), b.y + 0.3, b.z + rand(-0.25, 0.25), rand(-1, 1), rand(2.5, 5), rand(-1, 1), rand(1.5, 3), 0.09, 0.03, 5, 1.6, 0.35, 1); }
     }
+    if (livingFire && braziersOn) bloomPass.strength.value = 0.55 * (0.85 + 0.15 * (braziers[0].fl + braziers[1].fl) / 2);   // bloom breathes with the fire
     const splashes = Math.floor(rainLevel * 70 * dt * 60 / 2 * (DENS > 1 ? 6 : 1));
     for (let i = 0; i < splashes; i++) {
       const a = rand(0, 6.283), d = Math.sqrt(Math.random()) * 26, x = camera.position.x + Math.cos(a) * d, z = camera.position.z + Math.sin(a) * d;
@@ -1320,7 +1358,7 @@ try {
     }
   });
   window.__storm = { ok: true, pieces: pieces.length, get boulders() { return boulders.length; }, get chunks() { return chunks.length; },
-    get disturbed() { return pieces.filter(p => p.kind !== 'static' && p.mesh.position.distanceTo(p.p0) > 0.6).length; }, skip: () => endIntro(), strikeTemple: () => strikeTemple(), sfx, renderer, setDensity, setGranite, setGround, setLightmaps, get lmCool() { return LM_COOL.value; }, set lmCool(v) { LM_COOL.value = v; }, get lmWarm() { return LM_WARM.value; }, set lmWarm(v) { LM_WARM.value = v; }, toggleBraziers: () => toggleBraziers(), get demoDrift() { return demoDrift; }, set demoDrift(v) { demoDrift = v; }, get perf() { return window.__perf; }, introAt: t => { introT = t; }, release, camera, controls, dustBurst, flash: () => flash,
+    get disturbed() { return pieces.filter(p => p.kind !== 'static' && p.mesh.position.distanceTo(p.p0) > 0.6).length; }, skip: () => endIntro(), strikeTemple: () => strikeTemple(), sfx, renderer, setDensity, setGranite, setGround, setLightmaps, setLivingFire, FIRE, braziers, get lmCool() { return LM_COOL.value; }, set lmCool(v) { LM_COOL.value = v; }, get lmWarm() { return LM_WARM.value; }, set lmWarm(v) { LM_WARM.value = v; }, toggleBraziers: () => toggleBraziers(), get demoDrift() { return demoDrift; }, set demoDrift(v) { demoDrift = v; }, get perf() { return window.__perf; }, introAt: t => { introT = t; }, release, camera, controls, dustBurst, flash: () => flash,
     get bpos() { return boulders.map(b => b.mesh.position.toArray().map(v => +v.toFixed(1))).concat(['sim', +simTime.toFixed(1), 'chunks', chunks.length]); },
     get disturbedNames() { return pieces.filter(p => p.kind !== 'static' && p.mesh.position.distanceTo(p.p0) > 0.6).map(p => p.mesh.name + ':' + p.mesh.position.distanceTo(p.p0).toFixed(1)); } };
 } catch (err) {
