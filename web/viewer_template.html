@@ -934,12 +934,17 @@ try {
     const wx = nrSeed.x.add(rainU.wind.x.mul(ft)), wz = nrSeed.z.add(rainU.wind.z.mul(ft));
     const x = rainU.cam.x.add(fmod(wx.sub(rainU.cam.x).add(B.mul(0.5)), B)).sub(B.mul(0.5));
     const z = rainU.cam.z.add(fmod(wz.sub(rainU.cam.z).add(B.mul(0.5)), B)).sub(B.mul(0.5));
-    const y = rainU.cam.y.sub(H.mul(0.4)).add(c), G = surfaceAt(x, z);
-    return vec4(x, G, z, G.sub(y).div(S));                               // w: seconds since the drop reached the surface
+    const y = rainU.cam.y.sub(H.mul(0.4)).add(c), since = surfaceAt(x, z).sub(y).div(S);   // seconds since the drop reached the surface
+    // The splash stays where the drop landed: its position at the impact time (the drop's own fall goes on below ground).
+    const fti = ft.sub(since.max(0.0));
+    const xi = rainU.cam.x.add(fmod(nrSeed.x.add(rainU.wind.x.mul(fti)).sub(rainU.cam.x).add(B.mul(0.5)), B)).sub(B.mul(0.5));
+    const zi = rainU.cam.z.add(fmod(nrSeed.z.add(rainU.wind.z.mul(fti)).sub(rainU.cam.z).add(B.mul(0.5)), B)).sub(B.mul(0.5));
+    return vec4(xi, surfaceAt(xi, zi), zi, since);
   })();
   const splActive = splState.w.greaterThanEqual(0.0).and(splState.w.lessThan(SPL_DUR)).select(1.0, 0.0);
   const splC = splState.xyz.add(vec3(0.0, 0.005, 0.0)), splP = splState.w.div(SPL_DUR).clamp(0.0, 1.0);
-  const splLight = P => vec3(0.62, 0.68, 0.8).mul(0.6).add(vec3(1.0, 0.55, 0.25).mul(rainLit(P))).add(vec3(0.7, 0.78, 1.0).mul(rainU.flash.mul(2.0)));
+  // Lit like the rain drops: faint in the night, warm near the braziers, white in the lightning (no constant white).
+  const splLight = P => vec3(0.55, 0.62, 0.75).mul(rainU.flash.mul(2.2).add(0.06)).add(vec3(1.0, 0.55, 0.25).mul(rainLit(P)));
   const splFade = P => { const d = P.sub(cameraPosition).length(); return oneMinus(smoothstep(NB * 0.3, NB * 0.48, d)).mul(smoothstep(0.5, 1.5, d)); };
   // 1) Crown: camera-facing, 8 thin spikes rising on the rim then falling back, 6 droplets thrown in parabolas, drawn as short
   //    streaks along their motion (quad units: x -1..1, y 0..1 over 0.16 m).
