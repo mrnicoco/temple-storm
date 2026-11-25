@@ -16,11 +16,39 @@ type Buf = Retained<ProtocolObject<dyn MTLBuffer>>;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct Frame { view_proj: Mat4, cam_pos: Vec4, lm_k: [Vec4; 6], lmu: Vec4, lm_gain: Vec4, braz_tint: Vec4, hemi_sky: Vec4, hemi_ground: Vec4, fog: Vec4, occ: Vec4 }
+struct Frame {
+    view_proj: Mat4, cam_pos: Vec4, lm_k: [Vec4; 6], lmu: Vec4, lm_gain: Vec4, braz_tint: Vec4, hemi_sky: Vec4, hemi_ground: Vec4, fog: Vec4, occ: Vec4,
+    brz_pos: [Vec4; 2], brz_shadow: [Vec4; 2], brz_col: [Vec4; 2], bowl_src: [Vec4; 2], bowl_lip: [Vec4; 2], moon_dir: Vec4, moon_col: Vec4, moon_vp: Mat4, face_vp: [Mat4; 12],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ShadowPass { vp: Mat4, light_pos: Vec4 }
+
+/// One brazier's living fire (v11 fireSignal): slow, medium and crackling noise, random flares.
+struct Fire { base: Vec3, seed: f32, flare: f32, flare_t: Option<f32>, flare_target: f32, fl: f32 }
+
+fn hash3(x: i32, y: i32, z: i32) -> f32 {
+    let mut h = (x as u32).wrapping_mul(374761393) ^ (y as u32).wrapping_mul(668265263) ^ (z as u32).wrapping_mul(2147483647);
+    h = (h ^ (h >> 13)).wrapping_mul(1274126177); h ^= h >> 16;
+    (h & 0xffffff) as f32 / 16777216.0
+}
+fn vnoise3(x: f32, y: f32, z: f32) -> f32 {
+    let (xi, yi, zi) = (x.floor(), y.floor(), z.floor());
+    let (xf, yf, zf) = (x - xi, y - yi, z - zi);
+    let (u, v, w) = (xf * xf * (3.0 - 2.0 * xf), yf * yf * (3.0 - 2.0 * yf), zf * zf * (3.0 - 2.0 * zf));
+    let c = |i: i32, j: i32, k: i32| hash3(xi as i32 + i, yi as i32 + j, zi as i32 + k);
+    let l = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    l(l(l(c(0, 0, 0), c(1, 0, 0), u), l(c(0, 1, 0), c(1, 1, 0), u), v), l(l(c(0, 0, 1), c(1, 0, 1), u), l(c(0, 1, 1), c(1, 1, 1), u), v), w)
+}
+struct Rng(u64);
+impl Rng { fn next(&mut self) -> f32 { self.0 ^= self.0 << 13; self.0 ^= self.0 >> 7; self.0 ^= self.0 << 17; (self.0 >> 40) as f32 / (1u64 << 24) as f32 } }
 
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Draw { model: Mat4, ext: Vec4, tint: Vec4, kind: i32, pad: [i32; 3] }
+
+struct Caster { draw: usize, center: Vec3, radius: f32 }
 
 pub struct Camera { pub pos: Vec3, pub target: Vec3, pub fov_y_deg: f32 }
 
@@ -35,7 +63,19 @@ pub struct Renderer {
     vb: Buf,
     ib: Buf,
     draws: Vec<(Draw, u32, u32, u32)>,
-    textures: Vec<Tex>,             // bound in order to fs_scene texture slots 0..7
+    textures: Vec<Tex>,             // bound in order to the T_* slots of fs_scene
+    shadow_pso: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    moon_pso: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    shadow_depth_state: Retained<ProtocolObject<dyn MTLDepthStencilState>>,
+    brz_shadow: Tex,
+    moon_shadow: Tex,
+    moon_dirty: bool,
+    brz_dirty: bool,
+    casters: Vec<Caster>,
+    fires: Vec<Fire>,
+    rng: Rng,
+    last_time: f32,
+    frame_no: u64,
     hdr: Option<Tex>,
     depth: Option<Tex>,
     size: (usize, usize),
@@ -43,6 +83,11 @@ pub struct Renderer {
     pub exposure: f32,
     pub stats: String,
 }
+
+const SHADOW_RES: usize = 256;          // v11: 256 px per face, soft filter
+const SHADOW_FAR: f32 = 14.0;
+const FIRE_INTENSITY: f32 = 50.0;      // v11 LIGHT.fire
+const RAIN_LEVEL: f32 = 0.8;
 
 pub const HDR_FMT: MTLPixelFormat = MTLPixelFormat::RGBA16Float;
 pub const OUT_FMT: MTLPixelFormat = MTLPixelFormat::BGRA8Unorm_sRGB;
@@ -103,6 +148,33 @@ impl Renderer {
         let scene_pso = pso("vs_scene", "fs_scene", HDR_FMT, true);
         let tone_pso = pso("vs_full", "fs_tonemap", OUT_FMT, false);
         let tone_pso_capture = pso("vs_full", "fs_tonemap", MTLPixelFormat::RGBA8Unorm_sRGB, false);
+        let shadow_pso = unsafe {
+            let d = MTLRenderPipelineDescriptor::new();
+            d.setVertexFunction(Some(&func("vs_shadow")));
+            d.setDepthAttachmentPixelFormat(MTLPixelFormat::Depth32Float);
+            dev.newRenderPipelineStateWithDescriptor_error(&d).expect("shadow pipeline")
+        };
+        let moon_pso = unsafe {
+            let d = MTLRenderPipelineDescriptor::new();
+            d.setVertexFunction(Some(&func("vs_shadow")));
+            d.setDepthAttachmentPixelFormat(MTLPixelFormat::Depth32Float);
+            dev.newRenderPipelineStateWithDescriptor_error(&d).expect("moon pipeline")
+        };
+        let shadow_depth_state = unsafe {
+            let d = MTLDepthStencilDescriptor::new();
+            d.setDepthCompareFunction(MTLCompareFunction::Less);
+            d.setDepthWriteEnabled(true);
+            dev.newDepthStencilStateWithDescriptor(&d).expect("shadow depth state")
+        };
+        let brz_shadow = unsafe {
+            let d = MTLTextureDescriptor::textureCubeDescriptorWithPixelFormat_size_mipmapped(MTLPixelFormat::Depth32Float, SHADOW_RES, false);
+            d.setTextureType(MTLTextureType::TypeCubeArray);
+            d.setArrayLength(2);
+            d.setUsage(MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead);
+            d.setStorageMode(MTLStorageMode::Private);
+            dev.newTextureWithDescriptor(&d).expect("brazier shadows")
+        };
+        let moon_shadow = target(dev, MTLPixelFormat::Depth32Float, 2048, 2048, MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead, MTLStorageMode::Private);
         let depth_state = unsafe {
             let d = MTLDepthStencilDescriptor::new();
             d.setDepthCompareFunction(MTLCompareFunction::Greater);     // reverse Z
@@ -123,7 +195,18 @@ impl Renderer {
         let s_clamp = sampler(MTLSamplerAddressMode::ClampToEdge);
         let vb = buffer(dev, &scene.vertices);
         let ib = buffer(dev, &scene.indices);
-        let draws = scene.meshes.iter().map(|m| (Draw { model: m.model, ext: Vec4::from(m.ext), tint: Vec3::from(m.tint).extend(1.0), kind: m.kind as i32, pad: [0; 3] }, m.first_index, m.index_count, m.base_vertex)).collect();
+        let draws: Vec<_> = scene.meshes.iter().map(|m| {
+            let flag = if m.name.ends_with("_Stand") { 2.0 } else { 1.0 };      // stands sit in the bowl's shade
+            (Draw { model: m.model, ext: Vec4::from(m.ext), tint: Vec3::from(m.tint).extend(flag), kind: m.kind as i32, pad: [0; 3] }, m.first_index, m.index_count, m.base_vertex)
+        }).collect();
+        // Shadow casters: the stones (the terrain and the bronze parts cast none, as in v11).
+        let casters = scene.meshes.iter().enumerate().filter(|(_, m)| matches!(m.kind, Kind::Temple | Kind::Loose))
+            .map(|(i, m)| Caster { draw: i, center: m.center, radius: m.radius }).collect();
+        let fires: Vec<Fire> = scene.meshes.iter().filter(|m| m.name.ends_with("_Bowl")).map(|m| {
+            let p = m.model.w_axis.truncate();
+            Fire { base: p, seed: if p.x < 0.0 { 13.7 } else { 61.2 }, flare: 0.0, flare_t: None, flare_target: 0.0, fl: 1.0 }
+        }).collect();
+        assert_eq!(fires.len(), 2, "two braziers expected");
 
         let t = |f: &str, srgb: bool| load_texture(dev, queue, &format!("{assets}/{f}"), srgb);
         // Order = the T_* slots of scene.metal. 22 textures in one shader: the WebGPU version had to split them (16 samplers).
@@ -155,11 +238,19 @@ impl Renderer {
             hemi_ground: (srgb_to_linear(0x15110d) * 0.3).extend(0.0),
             fog: srgb_to_linear(0x1c2430).extend(0.017),
             occ: Vec4::new(occ["half"].as_f64().unwrap() as f32, occ["hmax"].as_f64().unwrap() as f32, 0.0, 0.0),
+            brz_pos: [Vec4::ZERO; 2], brz_shadow: [Vec4::ZERO; 2], brz_col: [Vec4::ZERO; 2], bowl_src: [Vec4::ZERO; 2], bowl_lip: [Vec4::ZERO; 2],
+            moon_dir: Vec3::new(-42.0, 52.0, 22.0).normalize().extend(0.0),
+            moon_col: (srgb_to_linear(0x9db3e0) * 0.08).extend(0.0),
+            moon_vp: ortho(-42.0, 42.0, -42.0, 42.0, 1.0, 180.0) * look_at(Vec3::new(-42.0, 52.0, 22.0), Vec3::ZERO, Vec3::Y),
+            face_vp: [Mat4::IDENTITY; 12],
         };
+        let mut frame = frame;
+        frame.occ.z = match std::env::var("TEMPLE_DEBUG").as_deref() { Ok("shadow") => 1.0, Ok("bowl") => 2.0, Ok("moon") => 3.0, _ => 0.0 };
+        frame.occ.w = if std::env::var("TEMPLE_NOSHADOW").is_ok() { 1.0 } else { 0.0 };     // measurement: brazier shadows off
         let counts = [Kind::Temple, Kind::Loose, Kind::Terrain, Kind::Cliff, Kind::Brazier, Kind::Coals].map(|k| scene.meshes.iter().filter(|m| m.kind == k).count());
         let stats = format!("{{\"meshes\":{},\"vertices\":{},\"triangles\":{},\"temple\":{},\"loose\":{},\"terrain\":{},\"cliffs\":{},\"braziers\":{},\"coals\":{}}}",
             scene.meshes.len(), scene.vertices.len(), scene.indices.len() / 3, counts[0], counts[1], counts[2], counts[3], counts[4], counts[5]);
-        Renderer { device, scene_pso, tone_pso, tone_pso_capture, depth_state, s_rep, s_clamp, vb, ib, draws, textures, hdr: None, depth: None, size: (0, 0), frame, exposure: 1.3, stats }
+        Renderer { device, scene_pso, tone_pso, tone_pso_capture, depth_state, s_rep, s_clamp, vb, ib, draws, textures, shadow_pso, moon_pso, shadow_depth_state, brz_shadow, moon_shadow, moon_dirty: true, brz_dirty: true, casters, fires, rng: Rng(0x9E3779B97F4A7C15), last_time: 0.0, frame_no: 0, hdr: None, depth: None, size: (0, 0), frame, exposure: 1.3, stats }
     }
 
     fn ensure_targets(&mut self, w: usize, h: usize) {
@@ -167,6 +258,102 @@ impl Renderer {
         self.hdr = Some(target(&self.device, HDR_FMT, w, h, MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead, MTLStorageMode::Private));
         self.depth = Some(target(&self.device, MTLPixelFormat::Depth32Float, w, h, MTLTextureUsage::RenderTarget, MTLStorageMode::Memoryless));
         self.size = (w, h);
+    }
+
+    /// Living fire and its light, the flame body for the bowl shade, and the baked glow that follows it (v11 render loop).
+    fn update_fires(&mut self, time: f32, dt: f32) {
+        let lin = |h| srgb_to_linear(h);
+        let (dim, bright) = (lin(0xff4a12), lin(0xffb54a));
+        for i in 0..2 {
+            let r1 = self.rng.next(); let r2 = self.rng.next();
+            let b = &mut self.fires[i];
+            if r1 < dt * 0.9 { b.flare_target = 0.25 + r2 * 0.25; b.flare_t = Some(0.0); }
+            if let Some(ft) = b.flare_t {
+                let ft = ft + dt;
+                b.flare = if ft < 0.07 { b.flare_target * ft / 0.07 } else { b.flare_target * (-(ft - 0.07) / 0.45).exp() };
+                b.flare_t = if ft > 3.0 { None } else { Some(ft) };
+            } else { b.flare = 0.0; }
+            let n = |f: f32, k: f32| (vnoise3(time * f, b.seed, k) - 0.5) * 2.0;
+            b.fl = (0.8 + n(0.55, 1.0) * 0.10 + n(3.2, 2.0) * 0.12 + n(17.0, 3.0) * 0.05 + b.flare).max(0.4);
+            let intensity = FIRE_INTENSITY * b.fl * (1.0 - RAIN_LEVEL * 0.15);
+            let col = dim.lerp(bright, ((b.fl - 0.55) / 0.8).clamp(0.0, 1.0));
+            let lp = b.base + Vec3::new((vnoise3(time * 2.3, b.seed, 5.0) - 0.5) * 0.12, 2.1 + b.flare * 0.25, (vnoise3(time * 2.3, b.seed, 6.0) - 0.5) * 0.12);
+            let li = if b.base.x < 0.0 { 0 } else { 1 };
+            self.frame.brz_pos[li] = lp.extend(SHADOW_FAR);
+            self.frame.brz_shadow[li] = (b.base + Vec3::new(0.0, 2.1, 0.0)).extend(SHADOW_FAR);
+            self.frame.brz_col[li] = (col * intensity).extend(0.0);
+            self.frame.bowl_src[li] = (b.base + Vec3::new(0.0, 1.38 + 0.42 + b.flare * 0.2, 0.0)).extend(0.26 + b.flare * 0.15);
+            self.frame.bowl_lip[li] = (b.base + Vec3::new(0.0, 1.47, 0.0)).extend(0.0);
+            if li == 0 { self.frame.lmu.z = intensity / 28.0; } else { self.frame.lmu.w = intensity / 28.0; }
+        }
+    }
+
+    fn encode_casters(&self, e: &ProtocolObject<dyn MTLRenderCommandEncoder>, near: Option<(Vec3, f32)>) {
+        unsafe {
+            for c in &self.casters {
+                if let Some((p, r)) = near { if c.center.distance(p) - c.radius > r { continue; } }
+                let (d, first, count, base) = &self.draws[c.draw];
+                e.setVertexBytes_length_atIndex(NonNull::from(d).cast(), std::mem::size_of::<Draw>(), 2);
+                e.drawIndexedPrimitives_indexCount_indexType_indexBuffer_indexBufferOffset_instanceCount_baseVertex_baseInstance(
+                    MTLPrimitiveType::Triangle, *count as usize, MTLIndexType::UInt32, &self.ib, *first as usize * 4, 1, *base as isize, 0);
+            }
+        }
+    }
+
+    /// Brazier shadow cubes and the moon's map, rendered when their casters change (once, for the static scene).
+    fn encode_shadows(&mut self, cb: &ProtocolObject<dyn MTLCommandBuffer>) {
+        const DIRS: [(Vec3, Vec3); 6] = [(Vec3::X, Vec3::NEG_Y), (Vec3::NEG_X, Vec3::NEG_Y), (Vec3::Y, Vec3::Z), (Vec3::NEG_Y, Vec3::NEG_Z), (Vec3::Z, Vec3::NEG_Y), (Vec3::NEG_Z, Vec3::NEG_Y)];
+        // GL cube face table + flipped Y = Metal's cube layout (same face selection and s,t rules, top-left origin).
+        let proj = Mat4::from_scale(Vec3::new(1.0, -1.0, 1.0)) * perspective(std::f32::consts::FRAC_PI_2, 1.0, 0.2, SHADOW_FAR);
+        // The casters are static until the physics arrives (12.4): both cubes are rendered once, from the flames' mean
+        // position; the light itself still moves with the flames. Dynamic casters will mark them dirty.
+        let lights: Vec<usize> = if self.brz_dirty { self.brz_dirty = false; vec![0, 1] } else { vec![] };
+        for li in lights {
+            let lp = self.frame.brz_shadow[li].truncate();
+            for (f, (dir, up)) in DIRS.iter().enumerate() {
+                let vp = proj * look_at(lp, lp + *dir, *up);
+                self.frame.face_vp[li * 6 + f] = vp;
+                let sp = ShadowPass { vp, light_pos: lp.extend(SHADOW_FAR) };
+                unsafe {
+                    let rp = MTLRenderPassDescriptor::new();
+                    let da = rp.depthAttachment();
+                    da.setTexture(Some(&self.brz_shadow));
+                    da.setSlice(li * 6 + f);
+                    da.setLoadAction(MTLLoadAction::Clear);
+                    da.setClearDepth(1.0);
+                    da.setStoreAction(MTLStoreAction::Store);
+                    let e = cb.renderCommandEncoderWithDescriptor(&rp).expect("shadow encoder");
+                    e.setRenderPipelineState(&self.shadow_pso);
+                    e.setDepthStencilState(Some(&self.shadow_depth_state));
+                    e.setCullMode(MTLCullMode::None);
+                    e.setDepthBias_slopeScale_clamp(0.0, 2.0, 0.01);
+                    e.setVertexBuffer_offset_atIndex(Some(&self.vb), 0, 0);
+                    e.setVertexBytes_length_atIndex(NonNull::from(&sp).cast(), std::mem::size_of::<ShadowPass>(), 1);
+                    self.encode_casters(&e, Some((lp, SHADOW_FAR)));
+                    e.endEncoding();
+                }
+            }
+        }
+        if self.moon_dirty {
+            self.moon_dirty = false;
+            let sp = ShadowPass { vp: self.frame.moon_vp, light_pos: Vec4::ZERO };
+            unsafe {
+                let rp = MTLRenderPassDescriptor::new();
+                let da = rp.depthAttachment();
+                da.setTexture(Some(&self.moon_shadow));
+                da.setLoadAction(MTLLoadAction::Clear);
+                da.setClearDepth(1.0);
+                da.setStoreAction(MTLStoreAction::Store);
+                let e = cb.renderCommandEncoderWithDescriptor(&rp).expect("moon encoder");
+                e.setRenderPipelineState(&self.moon_pso);
+                e.setDepthStencilState(Some(&self.shadow_depth_state));
+                e.setCullMode(MTLCullMode::None);
+                e.setVertexBuffer_offset_atIndex(Some(&self.vb), 0, 0);
+                e.setVertexBytes_length_atIndex(NonNull::from(&sp).cast(), std::mem::size_of::<ShadowPass>(), 1);
+                self.encode_casters(&e, None);
+                e.endEncoding();
+            }
+        }
     }
 
     /// Encodes the scene and the tone mapping into `out` (the drawable, or a capture texture).
@@ -178,6 +365,11 @@ impl Renderer {
         let view = look_at(cam.pos, cam.target, Vec3::Y);
         self.frame.view_proj = proj * view;
         self.frame.cam_pos = cam.pos.extend(time);
+        let dt = (time - self.last_time).clamp(0.0, 0.1);
+        self.last_time = time;
+        self.update_fires(time, dt);
+        self.encode_shadows(cb);
+        self.frame_no += 1;
         let hdr = self.hdr.as_ref().unwrap();
         let depth = self.depth.as_ref().unwrap();
         unsafe {
@@ -204,6 +396,8 @@ impl Renderer {
             e.setVertexBytes_length_atIndex(fr, fsz, 1);
             e.setFragmentBytes_length_atIndex(fr, fsz, 1);
             for (i, t) in self.textures.iter().enumerate() { e.setFragmentTexture_atIndex(Some(t), i); }
+            e.setFragmentTexture_atIndex(Some(&self.brz_shadow), self.textures.len());
+            e.setFragmentTexture_atIndex(Some(&self.moon_shadow), self.textures.len() + 1);
             e.setFragmentSamplerState_atIndex(Some(&self.s_rep), 0);
             e.setFragmentSamplerState_atIndex(Some(&self.s_clamp), 1);
             for (d, first, count, base) in &self.draws {
@@ -257,4 +451,16 @@ pub fn look_at(eye: Vec3, target: Vec3, up: Vec3) -> Mat4 {
 pub fn perspective_infinite_reverse(fov_y: f32, aspect: f32, near: f32) -> Mat4 {
     let f = 1.0 / (0.5 * fov_y).tan();
     Mat4::from_cols(Vec4::new(f / aspect, 0.0, 0.0, 0.0), Vec4::new(0.0, f, 0.0, 0.0), Vec4::new(0.0, 0.0, 0.0, -1.0), Vec4::new(0.0, 0.0, near, 0.0))
+}
+
+/// Right-handed perspective with a near and far plane, Metal depth 0..1 (not reversed: shadow maps).
+pub fn perspective(fov_y: f32, aspect: f32, near: f32, far: f32) -> Mat4 {
+    let f = 1.0 / (0.5 * fov_y).tan();
+    Mat4::from_cols(Vec4::new(f / aspect, 0.0, 0.0, 0.0), Vec4::new(0.0, f, 0.0, 0.0), Vec4::new(0.0, 0.0, far / (near - far), -1.0), Vec4::new(0.0, 0.0, near * far / (near - far), 0.0))
+}
+
+/// Right-handed orthographic projection, Metal depth 0..1.
+pub fn ortho(l: f32, r: f32, b: f32, t: f32, n: f32, f: f32) -> Mat4 {
+    Mat4::from_cols(Vec4::new(2.0 / (r - l), 0.0, 0.0, 0.0), Vec4::new(0.0, 2.0 / (t - b), 0.0, 0.0), Vec4::new(0.0, 0.0, -1.0 / (f - n), 0.0),
+        Vec4::new(-(r + l) / (r - l), -(t + b) / (t - b), -n / (f - n), 1.0))
 }

@@ -7,7 +7,7 @@ Short, living status of the project. Update it every time a phase starts or clos
 | | |
 |---|---|
 | Latest validated version | `v11-daybreak` (tag), folder `~/blender_bake_demo/temple_storm/v11_daybreak/` |
-| Phase in progress | **12 — Native Metal port** (`phase/12-native-metal`), step 12.1 waiting for disk space and Xcode |
+| Phase in progress | **12 — Native Metal port** (`phase/12-native-metal`), 12.1-12.3b done (skeleton, scene, materials, lights); next: grass |
 | Next phase | — |
 | Open decisions for the next phase | To be asked at the start of Phase 8 |
 | Public site | https://temple-storm.pages.dev (Cloudflare Pages project `temple-storm`, deployed from `site/` by `.github/workflows/deploy.yml`) |
@@ -62,6 +62,7 @@ Short, living status of the project. Update it every time a phase starts or clos
 | 2026-11-25 | 11 | Day: **morning after the storm** (wet ground, puddles, lifting mist, clearing clouds); **~20 s sunrise** (night, pink dawn, day) and **sunset then storm** back; braziers **die out with rising smoke**; **calm by day** (no automatic lightning or waves); toggle in the menu and `Y`. |
 | 2026-11-25 | 12 | **Native port on Metal**, for maximum quality on this Mac (M1 Pro). Host **Rust + `objc2-metal`**, **Rapier native**; keep everything (effects and physics). |
 | 2026-11-25 | 12 | Code in **`native/` in this repository**, as Phase 12. **Xcode installed** (with GPU frame capture) once the user has freed disk space (12 GB free at start). |
+| 2026-11-25 | 12 | Real-time lights and shadows **moved before the grass** (from 12.5 to 12.3b): without them the native image could not be compared with v11. |
 
 ## Working setup
 

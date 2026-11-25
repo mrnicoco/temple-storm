@@ -16,7 +16,19 @@ struct Frame {
     float4 hemiGround;
     float4 fog;             // rgb linear, w density
     float4 occ;             // rain shelter map: x half size, y max height
+    // ---- real-time lights (12.3b) ----
+    float4 brzPos[2];       // xyz light position (flickers and moves with the flames)
+    float4 brzShadow[2];    // xyz shadow cube centre (fixed: the static scene's cubes are rendered once), w far (m)
+    float4 brzCol[2];       // rgb colour * intensity (candela, three.js physical units)
+    float4 bowlSrc[2];      // flame body centre, w its radius
+    float4 bowlLip[2];      // bowl lip centre
+    float4 moonDir;         // towards the moon
+    float4 moonCol;         // rgb * intensity
+    float4x4 moonVP;
+    float4x4 faceVP[12];    // brazier shadow cube faces (light * 6 + face)
 };
+
+struct ShadowPass { float4x4 vp; float4 lightPos; };
 
 struct Draw { float4x4 model; float4 ext; float4 tint; int kind; int pad0; int pad1; int pad2; };
 
@@ -137,6 +149,72 @@ static float3 terrainLight(float3 pw, constant Frame& F, texture2d<float> cool, 
 }
 
 struct Surface { float3 albedo; float3 n; float rough; float metal; float3 emissive; };
+
+// ---------------- shadow passes ----------------
+struct SOut { float4 pos [[position]]; float3 pw; };
+vertex SOut vs_shadow(uint vid [[vertex_id]], const device Vtx* v [[buffer(0)]], constant ShadowPass& S [[buffer(1)]], constant Draw& D [[buffer(2)]]) {
+    float4 w = D.model * float4(float3(v[vid].p), 1.0);
+    SOut o; o.pos = S.vp * w; o.pw = w.xyz; return o;
+}
+fragment float fs_shadow_dist(SOut in [[stage_in]], constant ShadowPass& S [[buffer(1)]]) { return distance(in.pw, S.lightPos.xyz); }
+
+// Brazier shadows: a depth cube per light (cube array), hardware compare (2x2 bilinear PCF per tap), a few taps over a
+// small disc of directions (the flames are a wide source). Faces rendered with the GL table and a flipped Y.
+constant float2 DISC[8] = { float2(0.6, 0.0), float2(-0.6, 0.0), float2(0.0, 0.6), float2(0.0, -0.6),
+    float2(0.9, 0.9), float2(-0.9, 0.9), float2(0.9, -0.9), float2(-0.9, -0.9) };
+static float pointShadow(int li, float3 P, float3 n, constant Frame& F, depthcube_array<float> sm, float2 frag) {
+    float3 L0 = F.brzShadow[li].xyz; float far = F.brzShadow[li].w, near = 0.2;
+    float3 d = P + n * 0.03 - L0;
+    float za = max(abs(d.x), max(abs(d.y), abs(d.z)));
+    if (za > far) return 1.0;
+    float zr = far / (far - near) - near * far / ((far - near) * za);
+    float3 dir = d / za;
+    float3 t = normalize(cross(dir, abs(dir.y) < 0.9 ? float3(0, 1, 0) : float3(1, 0, 0))), b = cross(dir, t);
+    float rot = fract(52.9829189 * fract(dot(frag, float2(0.06711056, 0.00583715)))) * 6.2831853;
+    float cr = cos(rot), sr = sin(rot);
+    constexpr sampler sC(filter::linear, address::clamp_to_edge, compare_func::less_equal);
+    float lit = 0.0;
+    for (int k = 0; k < 8; k++) {
+        if (k == 4 && (lit < 0.001 || lit > 3.999)) return lit / 4.0;
+        float2 o = float2(DISC[k].x * cr - DISC[k].y * sr, DISC[k].x * sr + DISC[k].y * cr) * 0.035;
+        lit += sm.sample_compare(sC, dir + t * o.x + b * o.y, li, zr);
+    }
+    return lit / 8.0;
+}
+static float moonShadow(float3 P, float3 n, constant Frame& F, depth2d<float> sm) {
+    float4 c = F.moonVP * float4(P + n * 0.05, 1.0);
+    float3 u = c.xyz / c.w; float2 uv = u.xy * float2(0.5, -0.5) + 0.5;
+    if (any(uv < 0.0) || any(uv > 1.0) || u.z > 1.0) return 1.0;
+    constexpr sampler sC(filter::linear, address::clamp_to_edge, compare_func::less_equal);
+    float lit = 0.0; const float px = 1.0 / 2048.0;
+    for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) lit += sm.sample_compare(sC, uv + float2(x, y) * px, u.z - 0.0004);
+    return lit / 9.0;
+}
+
+// The flame seen past the bowl's lip (v11 Phase 5.2): a soft penumbra under each brazier, computed, never with an edge.
+static float bowlVis(float3 P, float4 src, float4 lip) {
+    float3 dC = src.xyz - P, dD = lip.xyz - P; float lc = length(dC), ld = length(dD);
+    float s = max(abs(dD.y / ld), 0.02);
+    float bb = atan(0.72 / ld);
+    float a = asin(min(src.w / lc, 0.99)) / sqrt(s);
+    float g = acos(clamp(dot(normalize(dC), normalize(dD)), -1.0, 1.0)) / s;
+    float mn = min(a, bb);
+    float f = smoothstep(0.0, 1.0, (a + bb - g) / (mn * 2.0)) * min(pow(bb / a, 2.0), 1.0);
+    return 1.0 - f * max(sign(dD.y), 0.0);
+}
+
+// three.js MeshStandardMaterial direct lighting: Lambert diffuse + GGX (Smith correlated visibility, Schlick Fresnel).
+static float3 directLight(Surface s, float3 N, float3 V, float3 L, float3 irradiance) {
+    float3 H = normalize(L + V);
+    float nl = saturate(dot(N, L)), nv = saturate(abs(dot(N, V)) + 1e-5), nh = saturate(dot(N, H)), vh = saturate(dot(V, H));
+    float r = max(s.rough, 0.0525), a = r * r, a2 = a * a;
+    float3 F0 = mix(float3(0.04), s.albedo, s.metal);
+    float3 Fr = F0 + (1.0 - F0) * exp2((-5.55473 * vh - 6.98316) * vh);
+    float gv = nl * sqrt(a2 + (1.0 - a2) * nv * nv), gl = nv * sqrt(a2 + (1.0 - a2) * nl * nl);
+    float Vis = 0.5 / max(gv + gl, 1e-6);
+    float dd = nh * nh * (a2 - 1.0) + 1.0; float D = M_1_PI_F * a2 / (dd * dd);
+    return irradiance * nl * (s.albedo * (1.0 - s.metal) * M_1_PI_F + Fr * Vis * D);
+}
 
 // ---------------- granite (v11 Phase 2, 7.3, 7.4) ----------------
 static Surface granite(VOut in, constant Frame& F, constant Draw& D, array<texture2d<float>, T_COUNT> T, sampler sr, sampler sc) {
@@ -288,9 +366,11 @@ static Surface coals(VOut in, constant Frame& F) {
 
 fragment float4 fs_scene(VOut in [[stage_in]], constant Frame& F [[buffer(1)]], constant Draw& D [[buffer(2)]],
                          array<texture2d<float>, T_COUNT> T [[texture(0)]],
+                         depthcube_array<float> brzShadow [[texture(T_COUNT)]], depth2d<float> moonShadowMap [[texture(T_COUNT + 1)]],
                          sampler sRep [[sampler(0)]], sampler sClamp [[sampler(1)]]) {
     Surface s;
     float3 baked = 0.0;
+    float bowl = 1.0;
     if (D.kind == K_TEMPLE) {
         s = granite(in, F, D, T, sRep, sClamp);
         float2 u = in.uv;
@@ -303,15 +383,34 @@ fragment float4 fs_scene(VOut in [[stage_in]], constant Frame& F [[buffer(1)]], 
     } else if (D.kind == K_TERRAIN) {
         s = ground(in, F, T, sRep, sClamp);
         baked = terrainLight(in.pw, F, T[T_LM_COOL], T[T_LM_BRAZ], sClamp);
+        bowl = bowlVis(in.pw, F.bowlSrc[0], F.bowlLip[0]) * bowlVis(in.pw, F.bowlSrc[1], F.bowlLip[1]);
     } else if (D.kind == K_COALS) {
         s = coals(in, F);
     } else {
         s = bronze(in, F);
+        if (D.tint.w > 1.5) bowl = bowlVis(in.pw, F.bowlSrc[0], F.bowlLip[0]) * bowlVis(in.pw, F.bowlSrc[1], F.bowlLip[1]);   // stands
     }
-    // Real-time lights so far: the hemisphere light (diffuse only, as in three.js). Brazier lights, moon: 12.5.
-    float3 hemi = mix(F.hemiGround.rgb, F.hemiSky.rgb, s.n.y * 0.5 + 0.5) * M_1_PI_F;
-    float3 diffuse = s.albedo * (1.0 - s.metal);
-    float3 c = s.albedo * baked + diffuse * hemi + s.emissive;
+    s.albedo *= bowl;                                              // v11: the bowl shade darkens the colour itself
+    float3 Ng = normalize(in.nw), V = normalize(F.camPos.xyz - in.pw);
+    float3 c = s.albedo * baked + s.emissive;
+    c += s.albedo * (1.0 - s.metal) * mix(F.hemiGround.rgb, F.hemiSky.rgb, s.n.y * 0.5 + 0.5) * M_1_PI_F;
+    // braziers: inverse-square point lights with soft shadows (the bronze parts cast none, as in v11)
+    for (int i = 0; i < 2; i++) {
+        float3 Ld = F.brzPos[i].xyz - in.pw; float d2 = dot(Ld, Ld);
+        float3 irr = F.brzCol[i].rgb / max(d2, 0.01);
+        if (dot(irr, float3(1.0)) < 1e-4) continue;
+        float3 L = Ld * rsqrt(d2);
+        if (dot(s.n, L) <= 0.0) continue;                          // facing away: no light, no shadow lookup
+        float sh = (D.kind == K_COALS || F.occ.w > 0.5) ? 1.0 : pointShadow(i, in.pw, Ng, F, brzShadow, in.pos.xy);
+        c += directLight(s, s.n, V, L, irr * sh);
+    }
+    // moon (hidden behind the clouds: faint, until lightning boosts it)
+    c += directLight(s, s.n, V, F.moonDir.xyz, F.moonCol.rgb * moonShadow(in.pw, Ng, F, moonShadowMap));
+    if (F.occ.z > 0.5) {                                           // debug views (TEMPLE_DEBUG)
+        if (F.occ.z < 1.5) return float4(float3(pointShadow(0, in.pw, Ng, F, brzShadow, in.pos.xy)), 1.0) * 0.3;
+        if (F.occ.z < 2.5) return float4(float3(bowl), 1.0) * 0.3;
+        return float4(float3(moonShadow(in.pw, Ng, F, moonShadowMap)), 1.0) * 0.3;
+    }
     float d = distance(in.pw, F.camPos.xyz) * F.fog.w;
     return float4(mix(F.fog.rgb, c, exp(-d * d)), 1.0);
 }

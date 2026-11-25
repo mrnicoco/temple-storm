@@ -66,3 +66,24 @@ Ported from the v11 node materials into `native/shaders/scene.metal`, one functi
 **Finding.** Side by side with v11, the materials read the same (grain, wear, lichen, wet slabs), but the native image stays much darker: in v11 most of the light on stone and ground near the braziers is direct, real-time light with shadows. Roughness and metalness are computed but unused until direct lights exist. Decision proposed: bring real-time lights and shadows (planned in 12.5) before the grass.
 
 Note: setting the v11 camera from script on the stone shot ends at y 3.49 instead of 2.2 (the free camera's constraints move it); comparison shots should be taken with the camera constraints off.
+
+## 12.3b Real-time lights and shadows (moved forward from 12.5, user's decision)
+
+After 12.3a the native image stayed far darker than v11: most of the light near the braziers is direct, real-time light. Decision (2026-11-25): bring the lights forward, grass after.
+
+**Lights** (three.js physical model, MeshStandardMaterial):
+- Two brazier point lights, inverse square (decay 2), intensity 50 × fire signal × (1 − 0.15 × rain 0.8); colour from `#ff4a12` to `#ffb54a` with the signal; position follows the flames. Living fire ported from v11 `fireSignal` (slow, medium and crackling noise, random flares).
+- The baked brazier glow now follows the light (intensity / 28, as v11): it was held at 1 in 12.2, about 1.6× too dim.
+- Moon: directional, `#9db3e0` × 0.08, from (−42, 52, 22), 2048 px shadow map over ±42 m.
+- Direct lighting: Lambert diffuse + GGX specular (Smith correlated visibility, Schlick Fresnel), as three.js; hemisphere light diffuse only.
+- Bowl shade (analytic penumbra of the flame past the bowl's lip) on the ground and the stands, ported from v11.
+
+**Brazier shadows.** A depth cube per light (cube array, 256 px per face, near 0.2, far 14 m), rendered with the GL face table and a flipped Y, which matches Metal's cube layout (checked against a first version reading six faces from a 2D array with the same matrices: same shadows). Reading: hardware compare (bilinear 2×2 per tap), 4 taps on a rotated disc, 8 in the penumbra; no lookup on faces turned away from the light. The casters are the stones (terrain and bronze cast none, as in v11).
+
+**Cost and optimisation** (wide shot, GPU ms): lights without shadows 10.3; first soft shadows (12 manual taps per light, six-face array) 13.3; hardware-compare cube 11.4; cubes rendered once from the flames' mean position (static casters, the light itself keeps moving) 10.0. Dynamic casters (12.4) will mark the cubes dirty.
+
+**Measurements** (2560×1440, Chrome idle): rain 6.5 ms / 112 FPS, brazier 9.3 / 99, wide 10.0 / 95, stone 9.1 / 99, low 8.8 / 100, field 8.7 / 99, plaza 6.3 / 122, wave 7.1 / 114.
+
+**Debug views.** `TEMPLE_DEBUG=shadow|bowl|moon` shows one term in grey; `TEMPLE_NOSHADOW=1` skips the brazier shadow lookups (measurement).
+
+**Comparison with v11.** Same light direction, colour and shadows on the stone; the native image is sharper and the brazier light reads as in v11. Still missing: flames and bloom, rain, volumetric fog, sky and hills, grass, SSR on puddles.
