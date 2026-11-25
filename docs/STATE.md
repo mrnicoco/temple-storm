@@ -49,6 +49,7 @@ Short, living status of the project. Update it every time a phase starts or clos
 | 2026-11-25 | 5 | Both braziers cast real-time shadows (512 px); lively fire character. |
 | 2026-11-25 | 5 | After review: storm night with the **moon fully hidden** (faint diffuse glow); **braziers are the main light**; braziers **modelled in Blender**; flames from a **Blender fire simulation flipbook**; Phase 5 extended in steps 5.1 to 5.5 (docs/PLAN.md). |
 | 2026-11-25 | 6 | Temple struck about every 20 s; burns kept until Reset (at most 20); automatic slow motion on `T` strikes. |
+| 2026-11-25 | 7 | **Ray-marched volumetric light** (shafts between columns, 2-4 ms accepted), **fixed resolution** (no dynamic scaling), **screen-space reflections** on puddles. Work in steps 7.1 (fog, rain) to 7.5, each reviewed. |
 
 ## Working setup
 
