@@ -65,6 +65,19 @@ for o in eroded: o.select_set(True)
 bpy.context.view_layer.objects.active = eroded[0]
 bpy.ops.object.shade_smooth_by_angle(angle=math.radians(30), keep_sharp_edges=True)
 
+# ---------------- braziers (Phase 5.2): antique bronze, on the terrain at the viewer's positions ----------------
+import brazier
+def place_braziers(sc):
+    ter = sc.objects["Terrain"]; from mathutils import Vector
+    out = []
+    for side, x in (("L", -4.2), ("R", 4.2)):
+        y = -9.2; Mi = ter.matrix_world.inverted()
+        hit, loc, nrm, idx = ter.ray_cast(Mi @ Vector((x, y, 50.0)), (Mi.to_3x3() @ Vector((0, 0, -1))).normalized())
+        z = (ter.matrix_world @ loc).z if hit else 0.0
+        out += brazier.make(sc.collection, "Brazier_" + side, (x, y, z))
+    return out
+print('braziers', len(place_braziers(sc)))
+
 # ---------------- lightmap UVs for the static temple (Phase 4) ----------------
 import lightmap_uv
 print('lightmap uv', lightmap_uv.make(sc))

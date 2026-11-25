@@ -1,0 +1,5 @@
+{
+  "version": "v04-baked-light",
+  "brazier_shot": {"camera": [8.5, 2.6, 13.5], "target": [2.8, 0.8, 5.0]},
+  "idle_fps": 83.9, "p95_ms": 16.9
+}

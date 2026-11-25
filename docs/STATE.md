@@ -6,10 +6,10 @@ Short, living status of the project. Update it every time a phase starts or clos
 
 | | |
 |---|---|
-| Latest validated version | `v04-baked-light` (tag), folder `~/blender_bake_demo/temple_storm/v04_baked_light/` |
+| Latest validated version | `v05-living-lights` (tag), folder `~/blender_bake_demo/temple_storm/v05_living_lights/` |
 | Phase in progress | None |
-| Next phase | Phase 5 — Real-time lights and shadows (`v05`) |
-| Open decisions for the next phase | To be asked at the start of Phase 5 |
+| Next phase | Phase 6 (see docs/PLAN.md) |
+| Open decisions for the next phase | To be asked at the start of Phase 6 |
 | Public site | https://temple-storm.pages.dev (Cloudflare Pages project `temple-storm`, deployed from `site/` by `.github/workflows/deploy.yml`) |
 
 ## Versions
@@ -21,6 +21,7 @@ Short, living status of the project. Update it every time a phase starts or clos
 | `v02-stone` | `temple_storm/v02_stone/` | `/v02-stone/` | `docs/phases/02-stone/README.md` |
 | `v03-ground` | `temple_storm/v03_ground/` | `/v03-ground/` | `docs/phases/03-ground/README.md` |
 | `v04-baked-light` | `temple_storm/v04_baked_light/` (published from `page/`) | `/v04-baked-light/` | `docs/phases/04-baked-light/README.md` |
+| `v05-living-lights` | `temple_storm/v05_living_lights/` (published from `page/`) | `/v05-living-lights/` | `docs/phases/05-living-lights/README.md` |
 
 ## Decisions taken
 
@@ -44,6 +45,8 @@ Short, living status of the project. Update it every time a phase starts or clos
 | 2026-11-25 | 4 | **Temple static** from Phase 4: columns (drums), capitals, beams, plinths, cella and hill walls are fixed; fallen drums, loose stones, boulders and fragments stay dynamic. |
 | 2026-11-25 | 4 | **One lightmap per brazier** (independent flicker), plus moon and lightning flash. |
 | 2026-11-25 | 4 | **High-resolution lightmaps**; from v04 a version is **a folder** (`index.html` + asset files, 25 MiB per file) instead of one self-contained HTML file. GPU texture compression deferred. |
+| 2026-11-25 | 5 | Both braziers cast real-time shadows (512 px); lively fire character. |
+| 2026-11-25 | 5 | After review: storm night with the **moon fully hidden** (faint diffuse glow); **braziers are the main light**; braziers **modelled in Blender**; flames from a **Blender fire simulation flipbook**; Phase 5 extended in steps 5.1 to 5.5 (docs/PLAN.md). |
 
 ## Working setup
 
@@ -76,5 +79,7 @@ In addition to `docs/PLAN.md` section 4.5:
 - From v04 a version is a folder (`tools/build_version.py SRC OUT`): 25 MiB limit per file, not per version.
 - Rebaking lightmaps: background runner `scene/bake_runner.py` on a saved copy of the scene, about 50 min for four sources at 128 samples.
 - The baked ground needs a GPU with more than 16 textures per shader (requested from the adapter); samplers are capped at 16.
+- Fire flipbook: `scene/fire_sim.py OUT RES` in a background Blender (about 2.5 min at resolution 96).
+- About 60 FPS on the main shots after Phase 5: little headroom; brazier shadows are the largest single cost.
 - Poly Haven scans (unused, CC0) in `~/blender_bake_demo/temple_storm/assets/polyhaven/`, outside the repository.
 - See also `docs/PLAN.md` section 1 and the limitations in each phase record.
