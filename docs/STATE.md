@@ -9,7 +9,7 @@ Short, living status of the project. Update it every time a phase starts or clos
 | Latest validated version | `v03-ground` (tag), folder `~/blender_bake_demo/temple_storm/v03_ground/` |
 | Phase in progress | Phase 4 — Baked lighting (`v04-baked-light`), branch `phase/04-baked-light` |
 | Next phase | Phase 4 — Baked lighting (`v04-baked-light`) |
-| Open decisions for the next phase | To be asked at the start of Phase 4 |
+| Open decisions for the next phase | None (settled below) |
 | Public site | https://temple-storm.pages.dev (Cloudflare Pages project `temple-storm`, deployed from `site/` by `.github/workflows/deploy.yml`) |
 
 ## Versions
@@ -40,6 +40,9 @@ Short, living status of the project. Update it every time a phase starts or clos
 | 2026-11-25 | 3 | Review: terrain too smooth. **Relief comes from geometry**: terrain sculpted from the masks on a **641 × 641 grid (20.3 cm, exactly 4× the physics grid)**; turf raised, worn dirt and hollows sunk. **Physics stays on the 161 × 161 grid.** |
 | 2026-11-25 | 3 | **Limestone cliffs and outcrops** as separate Blender meshes (near-vertical faces, bedding ledges, joints), **a mix of low outcrops (2–5 m) and tall cliffs (8–20 m)**, static colliders. |
 | 2026-11-25 | 3 | Cliffs, after several rejected attempts (stacks on the slope, procedural faces, scans): the junction was the problem. Now: an **escarpment in the terrain**, a **continuous near-vertical face sewn into it**, **talus simulated by thermal erosion** burying its foot, and the **cliff's own look blending into the ground near its base**. No overhangs. |
+| 2026-11-25 | 4 | **Temple static** from Phase 4: columns (drums), capitals, beams, plinths, cella and hill walls are fixed; fallen drums, loose stones, boulders and fragments stay dynamic. |
+| 2026-11-25 | 4 | **One lightmap per brazier** (independent flicker), plus moon and lightning flash. |
+| 2026-11-25 | 4 | **High-resolution lightmaps**; from v04 a version is **a folder** (`index.html` + asset files, 25 MiB per file) instead of one self-contained HTML file. GPU texture compression deferred. |
 
 ## Working setup
 

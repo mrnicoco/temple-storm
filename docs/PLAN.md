@@ -65,7 +65,7 @@ Every object's origin is the center of its geometry; scale is applied in the mes
 
 **Textures** (embedded by `tools/embed_glb.py`, placeholders `__TEX_*__`): `granite_color.jpg`, `granite_rh.jpg` (R roughness, G height), `weather.jpg` (R patina, G lichen, B pits/spots), `limestone_color.jpg`, `limestone_rh.jpg`. Colour textures must be saved with the Standard view transform. Since Phase 3 also `grass|dirt|scree|rock_color.jpg` and `_rh.jpg`, `ground_splat.png` (RGB: dirt, scree, rock; grass is the remainder) and `ground_hollow.png` (greyscale), never with an alpha channel.
 
-**Versions.** Folder on disk `~/blender_bake_demo/temple_storm/vNN_name/` holds `temple_vNN_name.blend`, the GLB, the standalone HTML and any baked textures. The matching Git state is tagged `vNN-name`. A validated version is never modified afterwards.
+**Versions.** Folder on disk `~/blender_bake_demo/temple_storm/vNN_name/` holds `temple_vNN_name.blend`, the GLB, the standalone HTML and any baked textures. The matching Git state is tagged `vNN-name`. A validated version is never modified afterwards. From v04 on, the published version is a folder: `index.html` with the viewer, and the scene and textures as separate files in `assets/` (each under 25 MiB); v00 to v03 stay single self-contained files.
 
 ---
 
