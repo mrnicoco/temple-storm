@@ -75,7 +75,7 @@ body.free #hint{opacity:1}
     <button class="b" id="bStrike">Lightning<kbd>L</kbd></button>
     <button class="b" id="bReset">Reset ruins<kbd>R</kbd></button>
     <button class="b" id="bTemple" style="grid-column:1/-1">Strike the temple<kbd>T</kbd></button>
-    <button class="b" id="bStone">Ground (v03)<kbd>C</kbd></button>
+    <button class="b" id="bStone">Baked light (v04)<kbd>C</kbd></button>
     <button class="b" id="bDensity">Dense particles<kbd>D</kbd></button>
     <button class="b" id="bPerf">Stats<kbd>P</kbd></button>
     <button class="b" id="bReplay" style="grid-column:1/-1">Replay flythrough</button>
@@ -96,7 +96,7 @@ import * as THREE from 'three/webgpu';
 import { Fn, If, uniform, float, int, vec2, vec3, vec4, ivec2, uv, time, attribute, storage, instancedArray, instanceIndex,
   positionLocal, positionView, normalize, mix, smoothstep, saturate, exp, pow, dot, floor, oneMinus, select, sin, fract,
   textureLoad, pass, renderOutput, convertToTexture, screenUV, mx_fractal_noise_float, cameraViewMatrix, varying,
-  texture, triplanarTextures, bumpMap, normalMap, vertexColor, normalLocal, abs, length, mx_noise_float, normalView, positionWorld, normalWorld, cameraPosition,
+  texture, triplanarTextures, bumpMap, lights as lightsOf, exp2, normalMap, vertexColor, normalLocal, abs, length, mx_noise_float, normalView, positionWorld, normalWorld, cameraPosition,
   clamp as tclamp, max as tmax, min as tmin } from 'three/tsl';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { softParticles } from 'three/addons/tsl/utils/SoftParticles.js';
@@ -108,8 +108,11 @@ import * as RAPIER_NS from 'rapier';
 const RAPIER = RAPIER_NS.default ?? RAPIER_NS;
 const PARAMS = new URLSearchParams(location.search);
 const DEMO = PARAMS.has('demo');
-const DEMO_MODE = PARAMS.get('demo') || 'ground';            // ?demo (stone close-up) or ?demo=impact
+const DEMO_MODE = PARAMS.get('demo') || 'colonnade';            // ?demo (stone close-up) or ?demo=impact
 
+// Where the scene and textures live when they are not embedded: '../build/' in development; a version folder's
+// build (tools/build_version.py) sets it to 'assets/' (from v04, each file under the 25 MiB per-file limit).
+const ASSET_BASE = '__ASSET_BASE__'.startsWith('__') ? '../build/' : '__ASSET_BASE__';
 const DATA = { glb: '__GLB__', granite: '__TEX_GRANITE__', graniteRH: '__TEX_GRANITE_RH__', weather: '__TEX_WEATHER__', lime: '__TEX_LIME__', limeRH: '__TEX_LIME_RH__',
   grass: '__TEX_GRASS__', grassRH: '__TEX_GRASS_RH__', dirt: '__TEX_DIRT__', dirtRH: '__TEX_DIRT_RH__',
   scree: '__TEX_SCREE__', screeRH: '__TEX_SCREE_RH__', rock: '__TEX_ROCK__', rockRH: '__TEX_ROCK_RH__', splat: '__TEX_SPLAT__', hollow: '__TEX_HOLLOW__' };
@@ -348,7 +351,11 @@ try {
 
   // ---------------- renderer, scene, camera ----------------
   if (!navigator.gpu) throw new Error('This version needs WebGPU: use a recent Chrome, Edge or Safari on desktop.');
-  const renderer = new THREE.WebGPURenderer({ antialias: false, powerPreference: 'high-performance' });
+  // Ask for more textures per shader than WebGPU's default 16 (the baked ground uses about 20), within what this GPU offers.
+  const gpuAdapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+  const lim = k => Math.min(32, gpuAdapter ? gpuAdapter.limits[k] : 16);              // textures and samplers (one per texture)
+  const renderer = new THREE.WebGPURenderer({ antialias: false, powerPreference: 'high-performance',
+    requiredLimits: { maxSampledTexturesPerShaderStage: lim('maxSampledTexturesPerShaderStage'), maxSamplersPerShaderStage: lim('maxSamplersPerShaderStage') } });
   let pixelRatio = Math.min(devicePixelRatio, 1.75);
   renderer.setPixelRatio(pixelRatio);
   renderer.setSize(innerWidth, innerHeight);
@@ -423,7 +430,7 @@ try {
   setMsg('Loading the granite…'); await nextFrame();
   const texLoader = new THREE.TextureLoader();
   const loadTex = (b64, file, srgb) => new Promise((res, rej) => texLoader.load(
-    b64.length > 64 ? 'data:image/' + (file.endsWith('.png') ? 'png' : 'jpeg') + ';base64,' + b64 : (PARAMS.get('tex') || '../build/') + file,
+    b64.length > 64 ? 'data:image/' + (file.endsWith('.png') ? 'png' : 'jpeg') + ';base64,' + b64 : (PARAMS.get('tex') || ASSET_BASE) + file,
     t => { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 8; t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace; res(t); }, undefined, rej));
   const [graniteTex, graniteRHTex, weatherTex, limeTex, limeRHTex] = await Promise.all([loadTex(DATA.granite, 'granite_color.jpg', true), loadTex(DATA.graniteRH, 'granite_rh.jpg', false), loadTex(DATA.weather, 'weather.jpg', false), loadTex(DATA.lime, 'limestone_color.jpg', true), loadTex(DATA.limeRH, 'limestone_rh.jpg', false)]);
   const GRANITE_TILE = 0.45;                      // metres per texture tile
@@ -453,7 +460,7 @@ try {
       return m;
     }
     // Exact distance to the nearest edge, from each piece's own box or cylinder shape (attributes set at load).
-    const p = P, half = attribute('aHalf', 'vec3'), shape = attribute('aShape', 'float');
+    const p = P, h4 = attribute('aHalf', 'vec4'), half = h4.xyz, shape = h4.w;   // one attribute: WebGPU allows 8 vertex buffers
     const q = half.sub(abs(p));
     const boxEdge = q.x.add(q.y).add(q.z).sub(tmin(q.x, tmin(q.y, q.z))).sub(tmax(q.x, tmax(q.y, q.z)));
     const cylEdge = select(abs(Nl.y).greaterThan(0.5), half.x.sub(length(p.xz)), half.y.sub(abs(p.y)));
@@ -535,11 +542,11 @@ try {
   for (const k of ['splat', 'hollow']) { gTex[k].wrapS = gTex[k].wrapT = THREE.ClampToEdgeWrapping; gTex[k].needsUpdate = true; }
   const GROUND_TILE = { grass: 2.4, dirt: 3.0, scree: 3.4, rock: 6.0 };                 // metres per texture tile
   const GROUND_TINT = { grass: [1, 1, 1], dirt: [0.62, 0.6, 0.58], scree: [0.74, 0.74, 0.74], rock: [0.82, 0.82, 0.8] };
-  function groundMaterial() {
+  function groundMaterial({ packed = null } = {}) {
     const m = new THREE.MeshStandardNodeMaterial();
     const wp = positionWorld;
     const suv = vec2(wp.x.add(65).div(130), wp.z.negate().add(65).div(130));
-    const sp = texture(gTex.splat, suv), hollow = texture(gTex.hollow, suv).x;
+    const sp = texture(gTex.splat, suv), hollow = packed ? packed.z : texture(gTex.hollow, suv).x;
     const far = smoothstep(18.0, 60.0, length(cameraPosition.sub(wp)));               // a larger scale fades in with distance
     // Top-down projection for all four (vertical rock faces are the cliff meshes); the far scale blends colour only.
     const layer = (n) => {
@@ -580,6 +587,34 @@ try {
   }
   const groundMat = groundMaterial();
 
+  // ---------------- baked lighting (Phase 4): one lightmap per source, each scaled live by its source ----------------
+  const LM_SOURCES = ['moon', 'sky', 'brazierL', 'brazierR'];
+  const LM_META = await (await fetch(ASSET_BASE + 'lightmaps.json')).json();
+  const lmTex = {};
+  const lmFiles = [...LM_SOURCES.map(s => ['temple', s]), ['terrain', 'moon'], ['terrain', 'sky'], ['terrain', 'braziers']];
+  await Promise.all(lmFiles.map(([tg, s]) => loadTex('', `lm_${tg}_${s}.jpg`, false).then(x => {
+    x.wrapS = x.wrapT = THREE.ClampToEdgeWrapping; x.flipY = tg === 'terrain'; x.needsUpdate = true; lmTex[`${tg}_${s}`] = x; })));
+  const LMU = Object.fromEntries(LM_SOURCES.map(s => [s, uniform(1.0)]));          // live scale of each source (1 = as baked)
+  // Artistic gains on the baked light (1 = physical), chosen at the Phase 4 review: cool fill physical, warm brazier bounce x4.
+  const LM_COOL = uniform(parseFloat(PARAMS.get('lmcool') || '1')), LM_WARM = uniform(parseFloat(PARAMS.get('lmwarm') || '4'));
+  const lmDecode = (e, m) => exp2(e.mul(Math.log2(1 + m.k * m.lmax))).sub(1).div(m.k);   // log-decoded, see scene/bake_light.py
+  const lmSum = (tg, uvN, sources) => sources.map(s => lmDecode(texture(lmTex[`${tg}_${s}`], uvN).xyz, LM_META[`lm_${tg}_${s}`]).mul(LMU[s]))
+    .reduce((x, y) => x.add(y));
+  const staticMatLM = graniteMaterial({ tint: [0.9, 0.9, 0.88] });
+  const luv = attribute('uvLM', 'vec2');
+  staticMatLM.emissiveNode = staticMatLM.colorNode.mul(lmSum('temple', luv, ['moon', 'sky']).mul(LM_COOL).add(lmSum('temple', luv, ['brazierL', 'brazierR']).mul(LM_WARM)));   // albedo x baked light
+  // Terrain: WebGPU allows 16 samplers per shader, so both braziers (luminance, R and G) and the hollows mask (B) share one texture.
+  const tuv = vec2(positionWorld.x.add(65).div(130), positionWorld.z.negate().add(65).div(130));
+  const pk = texture(lmTex.terrain_braziers, tuv), mb = LM_META.lm_terrain_braziers;
+  const groundMatLM = groundMaterial({ packed: pk });
+  groundMatLM.emissiveNode = groundMatLM.colorNode.mul(lmSum('terrain', tuv, ['moon', 'sky']).mul(LM_COOL)
+    .add(vec3(...mb.tint).mul(lmDecode(pk.x, mb).mul(LMU.brazierL).add(lmDecode(pk.y, mb).mul(LMU.brazierR))).mul(LM_WARM)));
+  // Dynamic objects (boulders, fragments, loose stones): the light coming up from the ground beneath them, read from the
+  // terrain lightmap at their position (half the hemisphere sees the ground), so they match their baked surroundings.
+  const groundBounce = lmSum('terrain', tuv, ['moon', 'sky']).mul(LM_COOL)
+    .add(vec3(...mb.tint).mul(lmDecode(pk.x, mb).mul(LMU.brazierL).add(lmDecode(pk.y, mb).mul(LMU.brazierR))).mul(LM_WARM)).mul(0.5);
+  for (const mt of [rockMat, chunkMat, stoneMat]) mt.emissiveNode = mt.colorNode.mul(groundBounce);
+
   const terrainMat = new THREE.MeshStandardMaterial({ map: groundMap, bumpMap: groundMap, bumpScale: 1.5, roughness: 0.78, vertexColors: true, color: '#ffffff' });
   const soft = spriteTex(1), softer = spriteTex(0.55, 0.2);
 
@@ -591,7 +626,7 @@ try {
     for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
     glbBuffer = buf.buffer;
   } else {
-    glbBuffer = await (await fetch(PARAMS.get('glb') || '../build/storm_ruins.glb')).arrayBuffer();
+    glbBuffer = await (await fetch(PARAMS.get('glb') || ASSET_BASE + 'storm_ruins.glb')).arrayBuffer();
   }
   // The scene geometry is Draco-compressed at export (21 MB -> 5 MB); decoder from the same CDN as three.js.
   const draco = new DRACOLoader().setDecoderPath('https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/libs/draco/gltf/');
@@ -611,15 +646,18 @@ try {
     m.castShadow = true; m.receiveShadow = true;
     if (m.name.startsWith('Cliff_')) { m.material = cliffMat; cliffMeshes.push(m); continue; }   // limestone cliffs (Phase 3): static, trimesh colliders
     if (m.name.startsWith('Terrain')) { terrain = m; continue; }
-    const kind = m.name.startsWith('Drum') ? 'drum' : m.name.startsWith('Block') ? 'block' : 'static';
+    // Phase 4: the temple is static (baked light); only fallen drums and loose stones stay dynamic
+    const loose = m.name.startsWith('Drum_Fallen') || m.name.startsWith('Block_Stone');
+    const kind = !loose ? 'static' : m.name.startsWith('Drum') ? 'drum' : 'block';
+    if (kind === 'static' && g.attributes.uv) g.setAttribute('uvLM', g.attributes.uv.clone());   // lightmap UVs, kept before the box projection
     g.computeBoundingBox(); boxUV(g, 0.42);
     {
       const sz = new THREE.Vector3(); g.boundingBox.getSize(sz); const n = g.attributes.position.count;
-      const half = new Float32Array(n * 3), shp = new Float32Array(n).fill(kind === 'drum' ? 1 : 0), tint = new Float32Array(n * 3);
+      const half = new Float32Array(n * 4), shp = m.name.startsWith('Drum') ? 1 : 0, tint = new Float32Array(n * 3);   // aHalf.w = 1 for drums
       const tk = 0.92 + Math.random() * 0.16, tw = (Math.random() - 0.5) * 0.04;
-      for (let i = 0; i < n; i++) { half.set([sz.x / 2, sz.y / 2, sz.z / 2], i * 3); tint.set([tk + tw, tk, tk - tw], i * 3); }
+      for (let i = 0; i < n; i++) { half.set([sz.x / 2, sz.y / 2, sz.z / 2, shp], i * 4); tint.set([tk + tw, tk, tk - tw], i * 3); }
       g.setAttribute('aLocal', g.attributes.position.clone()); g.setAttribute('aLocalN', g.attributes.normal.clone());
-      g.setAttribute('aHalf', new THREE.BufferAttribute(half, 3)); g.setAttribute('aShape', new THREE.BufferAttribute(shp, 1)); g.setAttribute('aTint', new THREE.BufferAttribute(tint, 3));
+      g.setAttribute('aHalf', new THREE.BufferAttribute(half, 4)); g.setAttribute('aTint', new THREE.BufferAttribute(tint, 3));
     }
     m.material = kind === 'static' ? staticMat : stoneMat;
     pieces.push({ mesh: m, kind, p0: m.position.clone(), q0: m.quaternion.clone(), bb: g.boundingBox.clone() });
@@ -715,6 +753,7 @@ try {
     const light = new THREE.PointLight('#ff8a3c', 28, 0, 2); light.position.set(x, y + 2.1, z); scene.add(light);
     braziers.push({ x, y: y + 1.38, z, light, seed: Math.random() * 100 });
   }
+  let braziersOn = true;
 
   // ---------------- physics world ----------------
   let world, terrainCollider = null;
@@ -747,7 +786,7 @@ try {
       d.setTranslation(p.p0.x, p.p0.y, p.p0.z).setRotation({ x: p.q0.x, y: p.q0.y, z: p.q0.z, w: p.q0.w });
       p.body = world.createRigidBody(d);
       p.bb.getSize(s); p.bb.getCenter(c);
-      const cd = p.kind === 'drum' ? RAPIER.ColliderDesc.cylinder(s.y / 2, (s.x + s.z) / 4) : RAPIER.ColliderDesc.cuboid(s.x / 2, s.y / 2, s.z / 2);
+      const cd = p.mesh.name.startsWith('Drum') ? RAPIER.ColliderDesc.cylinder(s.y / 2, (s.x + s.z) / 4) : RAPIER.ColliderDesc.cuboid(s.x / 2, s.y / 2, s.z / 2);
       cd.setTranslation(c.x, c.y, c.z).setFriction(0.85).setRestitution(0.04).setDensity(2.4);
       world.createCollider(cd, p.body);
       p.prevV = new THREE.Vector3(); p.lastDust = 0;
@@ -1084,12 +1123,12 @@ try {
   const perfEl = $('perf');
   const togglePerf = () => { perfEl.hidden = !perfEl.hidden; };
   $('bDensity').onclick = () => setDensity(DENS > 1 ? 1 : 10);
-  const staticMergedRef = { mesh: null };
+  const staticMergedRef = { meshes: [] };
   let graniteOn = true;
   function setGranite(on) {
     graniteOn = on;
     for (const p of pieces) p.mesh.material = p.kind === 'static' ? (on ? staticMat : oldStaticMat) : (on ? stoneMat : oldStoneMat);
-    if (typeof staticMergedRef !== 'undefined' && staticMergedRef.mesh) staticMergedRef.mesh.material = on ? staticMat : oldStaticMat;
+    for (const sm of staticMergedRef.meshes) sm.material = on ? staticMat : oldStaticMat;
     for (const b of boulders.concat(chunks)) b.mesh.material = on ? (b.small ? chunkMat : rockMat) : oldRockMat;
     $('bStone').textContent = ''; $('bStone').append(on ? 'Granite (v02)' : 'Old stone (v01)', Object.assign(document.createElement('kbd'), { textContent: 'C' }));
     cmpEl.textContent = on ? 'After: granite (v02)' : 'Before: v01 stone'; cmpEl.classList.add('show');
@@ -1102,13 +1141,25 @@ try {
     cmpEl.textContent = on ? 'After: ground (v03)' : 'Before: v02 ground'; cmpEl.classList.add('show');
     clearTimeout(cmpTimer); cmpTimer = setTimeout(() => cmpEl.classList.remove('show'), 1800);
   }
-  $('bStone').onclick = () => setGround(!groundOn);
+  let lmOn = true;
+  function setLightmaps(on) {
+    lmOn = on; terrain.material = on ? groundMatLM : groundMat;
+    for (const sm of staticMergedRef.meshes) sm.material = on ? staticMatLM : staticMat;
+    $('bStone').textContent = ''; $('bStone').append(on ? 'Baked light (v04)' : 'No baked light (v03)', Object.assign(document.createElement('kbd'), { textContent: 'C' }));
+    cmpEl.textContent = on ? 'After: baked light (v04)' : 'Before: no baked light (v03)'; cmpEl.classList.add('show');
+    clearTimeout(cmpTimer); cmpTimer = setTimeout(() => cmpEl.classList.remove('show'), 1800);
+  }
+  function toggleBraziers() {
+    braziersOn = !braziersOn; cmpEl.textContent = braziersOn ? 'Braziers lit' : 'Braziers out'; cmpEl.classList.add('show');
+    clearTimeout(cmpTimer); cmpTimer = setTimeout(() => cmpEl.classList.remove('show'), 1800);
+  }
+  $('bStone').onclick = () => setLightmaps(!lmOn);
   $('bPerf').onclick = togglePerf;
   $('sound').onclick = () => { const on = sfx.toggle(); $('sound').textContent = on ? 'Sound on' : 'Sound off'; $('sound').classList.toggle('on', on); };
   addEventListener('keydown', e => {
     if (e.target.tagName === 'INPUT') return;
     const k = e.key.toLowerCase();
-    if (k === 'b') release(); else if (k === 'l') triggerStrike(); else if (k === 'r') reset(); else if (k === 't') strikeTemple(); else if (k === 'c') setGround(!groundOn); else if (k === 'd') setDensity(DENS > 1 ? 1 : 10); else if (k === 'p') togglePerf();
+    if (k === 'b') { if (DEMO && DEMO_MODE === 'colonnade') toggleBraziers(); else release(); } else if (k === 'l') triggerStrike(); else if (k === 'r') reset(); else if (k === 't') strikeTemple(); else if (k === 'c') setLightmaps(!lmOn); else if (k === 'd') setDensity(DENS > 1 ? 1 : 10); else if (k === 'p') togglePerf();
     else if (k === 'escape' && introT >= 0) endIntro();
   });
   const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
@@ -1122,12 +1173,15 @@ try {
   // ---------------- build & run ----------------
   setMsg('Settling the ruins…'); await nextFrame();
   buildWorld();
-  // Static stones never move: draw them as one merged mesh (one draw call instead of ~300); colliders stay per stone.
-  const staticPieces = pieces.filter(p => p.kind === 'static');
-  const staticMerged = new THREE.Mesh(mergeGeometries(staticPieces.map(p => { p.mesh.updateMatrixWorld(true); return p.mesh.geometry.clone().applyMatrix4(p.mesh.matrixWorld); })), staticMat);
-  staticMerged.castShadow = staticMerged.receiveShadow = true; scene.add(staticMerged);
+  // Static stones never move: merge them per 5 m cell (a few dozen draw calls instead of ~480). Not one single mesh: separate
+  // blocks keep front-to-back sorting (hidden columns are not shaded) and off-screen culling. Colliders stay per stone.
+  const staticPieces = pieces.filter(p => p.kind === 'static'), cells = new Map();
+  for (const p of staticPieces) { p.mesh.updateMatrixWorld(true); const c = p.mesh.getWorldPosition(new THREE.Vector3());
+    const key = Math.floor(c.x / 5) + ',' + Math.floor(c.z / 5); if (!cells.has(key)) cells.set(key, []); cells.get(key).push(p); }
+  staticMergedRef.meshes = [...cells.values()].map(group => {
+    const sm = new THREE.Mesh(mergeGeometries(group.map(p => p.mesh.geometry.clone().applyMatrix4(p.mesh.matrixWorld))), staticMat);
+    sm.castShadow = sm.receiveShadow = true; scene.add(sm); return sm; });
   for (const p of staticPieces) p.mesh.visible = false;
-  staticMergedRef.mesh = staticMerged;
   mist.max; // initial mist
   for (let i = 0; i < 45; i++) spawnMist(true);
   function spawnMist(initial = false) {
@@ -1150,6 +1204,8 @@ try {
     await renderer.compileAsync(scene, camera);
     pipeline.render();
     setGranite(false); setGround(false); await renderer.compileAsync(scene, camera); pipeline.render(); setGranite(true); setGround(true);
+    staticMatLM.lightsNode = groundMatLM.lightsNode = lightsOf([moon, strikeLight, ...braziers.map(b => b.light)]);   // no flat hemisphere on baked surfaces
+    setLightmaps(true); await renderer.compileAsync(scene, camera); pipeline.render();
     cmpEl.classList.remove('show');
     scene.remove(warmRock, warmChunk, warmBolt); warmRock.geometry.dispose(); warmChunk.geometry.dispose(); warmBolt.geometry.dispose(); }
 
@@ -1159,7 +1215,8 @@ try {
     endIntro(); autoWaves = false; $('auto').checked = false; perfEl.hidden = false; controls.autoRotate = false;
     if (DEMO_MODE === 'impact') { camera.position.set(16, 9, -16); controls.target.set(-1, 4, -33); }
     else if (DEMO_MODE === 'stone') DRIFT = { p: [-6.4, 2.2, 9.8], t: [-5.4, 3.0, 4.6], d: [1.1, 0.15, -0.4] };
-    else DRIFT = { p: [9, 1.9, -9], t: [-3, 4.5, -38], d: [3.0, 0.2, 1.0] };                  // ground: low tracking shot
+    else if (DEMO_MODE === 'ground') DRIFT = { p: [9, 1.9, -9], t: [-3, 4.5, -38], d: [3.0, 0.2, 1.0] };   // ground: low tracking shot
+    else DRIFT = { p: [1.35, 2.0, 1.2], t: [0.6, 1.2, 12], d: [0.5, 0.05, 0.3] };          // colonnade (Phase 4)
     if (DRIFT) { camera.position.set(...DRIFT.p); controls.target.set(...DRIFT.t); demoDrift = true; }
     controls.update();
     renderer.domElement.addEventListener('pointerdown', () => { demoDrift = false; }, { once: true });
@@ -1211,6 +1268,7 @@ try {
     updateLightning(dt);
     moon.intensity = 1.1 + flash * 9; moon.color.copy(MOON_COL).lerp(FLASH_COL, clamp(flash, 0, 1));
     hemi.intensity = 0.8 + flash * 3.5;
+    LMU.moon.value = moon.intensity / 1.1; LMU.sky.value = hemi.intensity / 0.8;   // lightning boosts the baked moon and sky
     sky.position.copy(camera.position);
     skyU.flash.value = flash; gradeU.flash.value = flash;
     rainU.cam.value.copy(camera.position); rainU.wind.value.copy(wind); rainU.flash.value = flash;
@@ -1221,7 +1279,9 @@ try {
     // particle emitters
     for (const b of braziers) {
       const fl = 0.78 + 0.22 * vnoise3(time * 7, b.seed, 0) + 0.08 * Math.sin(time * 31 + b.seed);
-      b.light.intensity = 28 * fl * (1 - rainLevel * 0.15);
+      b.light.intensity = braziersOn ? 28 * fl * (1 - rainLevel * 0.15) : 0;
+      LMU[b.x < 0 ? 'brazierL' : 'brazierR'].value = b.light.intensity / 28;          // baked glow follows the flicker
+      if (!braziersOn) continue;
       for (let i = 0, nf = DENS > 1 ? 10 : 4; i < nf; i++) {
         const k = rand(0.6, 1.3);
         fire.emit(b.x + rand(-0.28, 0.28), b.y, b.z + rand(-0.28, 0.28), rand(-0.2, 0.2), rand(1.2, 2.4), rand(-0.2, 0.2), rand(0.35, 0.7), rand(0.45, 0.75), 0.08, 2.3 * k, 0.8 * k, 0.18 * k, 0.5);
@@ -1260,7 +1320,7 @@ try {
     }
   });
   window.__storm = { ok: true, pieces: pieces.length, get boulders() { return boulders.length; }, get chunks() { return chunks.length; },
-    get disturbed() { return pieces.filter(p => p.kind !== 'static' && p.mesh.position.distanceTo(p.p0) > 0.6).length; }, skip: () => endIntro(), strikeTemple: () => strikeTemple(), sfx, renderer, setDensity, setGranite, setGround, get demoDrift() { return demoDrift; }, set demoDrift(v) { demoDrift = v; }, get perf() { return window.__perf; }, introAt: t => { introT = t; }, release, camera, controls, dustBurst, flash: () => flash,
+    get disturbed() { return pieces.filter(p => p.kind !== 'static' && p.mesh.position.distanceTo(p.p0) > 0.6).length; }, skip: () => endIntro(), strikeTemple: () => strikeTemple(), sfx, renderer, setDensity, setGranite, setGround, setLightmaps, get lmCool() { return LM_COOL.value; }, set lmCool(v) { LM_COOL.value = v; }, get lmWarm() { return LM_WARM.value; }, set lmWarm(v) { LM_WARM.value = v; }, toggleBraziers: () => toggleBraziers(), get demoDrift() { return demoDrift; }, set demoDrift(v) { demoDrift = v; }, get perf() { return window.__perf; }, introAt: t => { introT = t; }, release, camera, controls, dustBurst, flash: () => flash,
     get bpos() { return boulders.map(b => b.mesh.position.toArray().map(v => +v.toFixed(1))).concat(['sim', +simTime.toFixed(1), 'chunks', chunks.length]); },
     get disturbedNames() { return pieces.filter(p => p.kind !== 'static' && p.mesh.position.distanceTo(p.p0) > 0.6).map(p => p.mesh.name + ':' + p.mesh.position.distanceTo(p.p0).toFixed(1)); } };
 } catch (err) {

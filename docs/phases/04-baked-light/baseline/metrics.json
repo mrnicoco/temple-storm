@@ -1,0 +1,5 @@
+{
+  "version": "v03-ground",
+  "colonnade_shot": {"camera": [1.35, 2.0, 1.2], "target": [0.6, 1.2, 12]},
+  "idle_fps": 94.6, "p95_ms": 16.7, "max_ms": 17.3
+}

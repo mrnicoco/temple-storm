@@ -44,6 +44,7 @@ Work proceeds one plan step at a time. Each validated step is a commit tagged `v
 | `v01-webgpu` | WebGPU renderer (three.js r187), TSL shaders, GPU compute particles (10× denser), heightfield terrain collider, no impact stalls. |
 | `v02-stone` | Weathered granite (eroded geometry, Blender-baked textures), uneven slab floor, limestone boulder library. |
 | `v03-ground` | Mountain ground (four Blender-baked surfaces, terrain masks, sculpted 20 cm terrain), escarpment with simulated talus, mud in craters. |
+| `v04-baked-light` | Light baked in Cycles per source (moon, sky, each brazier), scaled live; static temple; version folders. |
 
 ## Controls
 
