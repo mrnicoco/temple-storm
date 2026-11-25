@@ -399,6 +399,7 @@ try {
     return oneMinus(integ.add(HFOG.veil.mul(dist)).negate().exp());
   })();
   scene.fogNode = fog(HFOG.color, heightFogFactor);
+  const additiveFogMats = [];                                             // additive materials: transmittance only (fade to black)
 
   const camera = new THREE.PerspectiveCamera(38, innerWidth / innerHeight, 0.1, 700);
   const controls = new OrbitControls(camera, renderer.domElement);
@@ -851,7 +852,8 @@ try {
     const s = q.y.mul(5.0).add(time.mul(speed)).add(h.mul(7.0)).fract();
     const streak = smoothstep(0.0, 0.03, s).mul(oneMinus(smoothstep(0.03, 0.35, s))).mul(h.greaterThan(0.35).select(1.0, 0.0));
     const line = oneMinus(xs.fract().sub(0.5).abs().mul(2.0)).pow(24.0);
-    m.colorNode = vec3(0.55, 0.62, 0.75).mul(streak.mul(line)).mul(rainU.flash.mul(3.0).add(0.08)).mul(RAINL.level).mul(oneMinus(heightFogFactor));
+    m.userData.base = vec3(0.55, 0.62, 0.75).mul(streak.mul(line)).mul(rainU.flash.mul(3.0).add(0.08)).mul(RAINL.level); additiveFogMats.push(m);
+    m.colorNode = m.userData.base.mul(oneMinus(heightFogFactor));
     const mesh = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, 34, 48, 1, true), m); mesh.renderOrder = 3; scene.add(mesh); return mesh;
   }
   const rainSheets = [rainSheet(14, 0.55, 220), rainSheet(28, 0.4, 340)];
@@ -901,7 +903,8 @@ try {
     c = mix(c, vec3(0.95, 0.25, 0.02), smoothstep(0.25, 0.5, tt));
     c = mix(c, vec3(1.0, 0.62, 0.12), smoothstep(0.5, 0.75, tt));
     c = mix(c, vec3(1.0, 0.82, 0.42), smoothstep(0.75, 1.0, tt));                     // golden core, not white
-    m.colorNode = c.mul(1.5).mul(inside).mul(oneMinus(heightFogFactor));                 // fades to black in the fog
+    m.userData.base = c.mul(1.5).mul(inside); additiveFogMats.push(m);
+    m.colorNode = m.userData.base.mul(oneMinus(heightFogFactor));                        // fades to black in the fog (grid: below)
     return m;
   }
   // Heat shimmer (Phase 5.4): a plane above each fire re-reads the rendered image with a rising noise offset.
@@ -958,9 +961,9 @@ try {
   const VF = { invProj: uniform(new THREE.Matrix4()), camWorld: uniform(new THREE.Matrix4()), camPos: uniform(new THREE.Vector3()),
     brz: [0, 1].map(() => uniform(new THREE.Vector4(0, -100, 0, 0))), brzCol: uniform(new THREE.Color('#ff8a3c')),
     flashDir: uniform(new THREE.Vector3(0, 1, 0)), flash: uniform(0), amb: uniform(new THREE.Color()), jitter: uniform(0.5),
-    scat: uniform(+(PARAMS.get('vscat') ?? 0.3)) };
+    scat: uniform(+(PARAMS.get('vscat') ?? 0.3)), mist: uniform(+(PARAMS.get('vmist') ?? 0.04)) };
   const mkVol = () => { const s = new THREE.Storage3DTexture(FX, FY, FZ); s.type = THREE.HalfFloatType; s.format = THREE.RGBAFormat; return s; };
-  const scatTex = mkVol(), integTex = mkVol();
+  const scatT = [mkVol(), mkVol()], integTex = mkVol(); let vfPing = 0, vfFrame = 0;
   const sliceDepth = s => float(FNEAR).mul(pow(float(FFAR / FNEAR), s.div(FZ)));
   const occUVW = q => vec3(q.x.sub(OCC3.origin[0]).div(OCC3.dims[0] * OCC3.voxel), q.z.sub(OCC3.origin[2]).div(OCC3.dims[2] * OCC3.voxel),
                            q.y.sub(OCC3.origin[1]).div(OCC3.dims[1] * OCC3.voxel));
@@ -968,13 +971,20 @@ try {
   const visTo = (P, LP) => { let a = float(0); for (let k = 1; k <= 8; k++) a = a.add(occAt(mix(P, LP, k / 9))); return exp(a.mul(-2.0)); };
   const visDir = (P, D) => { let a = float(0); for (let k = 1; k <= 8; k++) a = a.add(occAt(P.add(D.mul(k * 1.1)))); return exp(a.mul(-2.0)); };
   const hg = (c, g) => float((1 - g * g) / (4 * Math.PI)).div(pow(float(1 + g * g).sub(c.mul(2 * g)), 1.5));   // Henyey-Greenstein
-  const froxelLight = Fn(() => {
+  // Temporal reprojection [Hillaire 2015]: each frame samples a new depth inside every froxel (golden-ratio sequence) and
+  // blends with the previous frame's value found by reprojecting the froxel into the previous camera (ping-pong textures).
+  Object.assign(VF, { prevView: uniform(new THREE.Matrix4()), prevProj: uniform(new THREE.Matrix4()), alpha: uniform(1.0) });
+  const mkLight = (dst, src) => Fn(() => {
     const i = instanceIndex, x = i.mod(FX), y = i.div(FX).mod(FY), z = i.div(FX * FY);
     const u = float(x).add(0.5).div(FX), v = float(y).add(0.5).div(FY);
     const d = sliceDepth(float(z).add(VF.jitter));
     const vp = VF.invProj.mul(vec4(u.mul(2).sub(1), v.mul(2).sub(1), 1.0, 1.0)), vdir = normalize(vp.xyz.div(vp.w));
     const P = VF.camWorld.mul(vec4(vdir.mul(d.div(vdir.z.negate())), 1.0)).xyz;
-    const sigT = HFOG.dens.mul(HFOG.fall.negate().mul(P.y.sub(HFOG.base)).exp()).add(HFOG.veil);
+    // Rain mist (local): the air around the stones is loaded with droplets below ~4 m, within 15-30 m of the temple
+    // (does not reach the horizon). It is what makes the shafts between the columns visible.
+    const mistR = smoothstep(30.0, 15.0, vec2(P.x, P.z).length());
+    const sigT = HFOG.dens.mul(HFOG.fall.negate().mul(P.y.sub(HFOG.base)).exp()).add(HFOG.veil)
+      .add(VF.mist.mul(mistR).mul(P.y.negate().div(3.0).exp().min(1.0)));
     const V = normalize(P.sub(VF.camPos));
     let L = VF.amb.mul(1.0);                                                    // ambient: thick fog tends to the night mist colour
     for (const b of VF.brz) {
@@ -982,13 +992,18 @@ try {
       L = L.add(VF.brzCol.mul(b.w).div(Ld.dot(Ld).add(0.3)).mul(hg(l.dot(V), 0.35)).mul(visTo(P, b.xyz)));
     }
     L = L.add(vec3(0.8, 0.85, 1.0).mul(VF.flash).mul(hg(VF.flashDir.dot(V), 0.35)).mul(visDir(P, VF.flashDir)));
-    textureStore(scatTex, ivec3(x, y, z), vec4(L.mul(sigT.mul(0.9)).mul(VF.scat), sigT));
+    const cur = vec4(L.mul(sigT.mul(0.9)).mul(VF.scat), sigT);
+    const pv = VF.prevView.mul(vec4(P, 1.0)), pc = VF.prevProj.mul(pv), pn = pc.xy.div(pc.w), pd = pv.z.negate();
+    const ps = log(pd.max(FNEAR).div(FNEAR)).div(Math.log(FFAR / FNEAR));
+    const inside = pn.x.abs().lessThan(1.0).and(pn.y.abs().lessThan(1.0)).and(pd.greaterThan(FNEAR)).and(ps.lessThan(1.0));
+    const hist = texture3D(src, vec3(pn.mul(0.5).add(0.5), ps));
+    textureStore(dst, ivec3(x, y, z), inside.select(mix(hist, cur, VF.alpha), cur));
   })().compute(FX * FY * FZ);
-  const froxelIntegrate = Fn(() => {
+  const mkInteg = src => Fn(() => {
     const i = instanceIndex, x = i.mod(FX), y = i.div(FX);
     const acc = vec3(0.0).toVar(), T = float(1.0).toVar();
     Loop(FZ, ({ i: zi }) => {
-      const s = texture3D(scatTex, vec3(float(x).add(0.5).div(FX), float(y).add(0.5).div(FY), float(zi).add(0.5).div(FZ)));
+      const s = texture3D(src, vec3(float(x).add(0.5).div(FX), float(y).add(0.5).div(FY), float(zi).add(0.5).div(FZ)));
       const ds = sliceDepth(float(zi).add(1)).sub(sliceDepth(float(zi)));
       const sig = s.w.max(0.00001), tr = exp(sig.negate().mul(ds));
       acc.addAssign(T.mul(s.xyz.mul(oneMinus(tr)).div(sig)));                  // energy-conserving slice integral [Hillaire 2015]
@@ -996,6 +1011,8 @@ try {
       textureStore(integTex, ivec3(x, y, zi), vec4(acc, T));
     });
   })().compute(FX * FY);
+  const vfLight = [mkLight(scatT[0], scatT[1]), mkLight(scatT[1], scatT[0])], vfInteg = [mkInteg(scatT[0]), mkInteg(scatT[1])];
+  const vfLast = { view: new THREE.Matrix4(), proj: new THREE.Matrix4(), valid: false };
   const froxelAt = vp => {
     const d = vp.z.negate().max(FNEAR), clip = cameraProjectionMatrix.mul(vec4(vp, 1.0)), ndc = clip.xy.div(clip.w);
     return texture3D(integTex, vec3(ndc.mul(0.5).add(0.5), log(d.div(FNEAR)).div(Math.log(FFAR / FNEAR)).clamp(0.0, 1.0)));
@@ -1009,15 +1026,21 @@ try {
   // The sky goes through the grid too (aerial perspective, clamped at 80 m): it is veiled exactly like the farthest ground,
   // so sky and land meet continuously.
   skyMat.fog = true; skyMat.needsUpdate = true;
+  for (const m of additiveFogMats) { m.colorNode = m.userData.base.mul(froxelAt(positionView).w); m.needsUpdate = true; }   // additive: transmittance from the grid
   function updateVolFog() {
     camera.updateMatrixWorld(); VF.invProj.value.copy(camera.projectionMatrixInverse); VF.camWorld.value.copy(camera.matrixWorld); VF.camPos.value.copy(camera.position);
     braziers.forEach((b, k) => VF.brz[k].value.set(b.light.position.x, b.light.position.y, b.light.position.z, braziersOn ? b.light.intensity : 0));
     VF.brzCol.value.copy(braziers[0].light.color);
     VF.flashDir.value.copy(moon.position).normalize(); VF.flash.value = Math.max(0, moon.intensity - LIGHT.moon);
     VF.amb.value.copy(scene.fog.color).multiplyScalar(1 / 0.9);
+    VF.prevView.value.copy(vfLast.view); VF.prevProj.value.copy(vfLast.proj);
+    VF.alpha.value = !vfLast.valid ? 1.0 : VF.flash.value > 0.05 ? 0.5 : 0.12;        // lightning: little history, no smeared flash
+    VF.jitter.value = (vfFrame++ * 0.6180339887) % 1;
+    vfLast.view.copy(camera.matrixWorldInverse); vfLast.proj.copy(camera.projectionMatrix); vfLast.valid = true;
   }
+  function runVolFog() { updateVolFog(); renderer.compute(vfLight[vfPing]); renderer.compute(vfInteg[vfPing]); vfPing ^= 1; }
   let braziersOn = true, shadowTurn = 0;
-  updateVolFog(); renderer.compute(froxelLight); renderer.compute(froxelIntegrate);   // first fill, before the warm-up renders
+  runVolFog();                                                                   // first fill, before the warm-up renders
   scene.fogNode = volFogNode;
   // ---------------- living fire (Phase 5): one signal per brazier drives its light (intensity, colour, position), flames,
   // embers, coals, bloom and baked glow. Lively character (user's choice): breathing + variations + crackle + random flares.
@@ -1773,7 +1796,7 @@ try {
       const fallen = pieces.filter(p => p.kind !== 'static' && p.mesh.position.distanceTo(p.p0) > 0.6).length;
       $('stat').textContent = `${pieces.length} pieces · ${fallen} disturbed · ${boulders.length} boulders`;
     }
-    if (atmosphere) { updateVolFog(); renderer.compute(froxelLight); renderer.compute(froxelIntegrate); }   // Phase 7.2 froxels
+    if (atmosphere) runVolFog();                                                   // Phase 7.2 froxels
     if (PARAMS.has('nopost')) renderer.render(scene, camera); else pipeline.render();
     perf.frames++; perf.cpu += performance.now() - frameStart;
     const pNow = performance.now();
