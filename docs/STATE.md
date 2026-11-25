@@ -6,9 +6,9 @@ Short, living status of the project. Update it every time a phase starts or clos
 
 | | |
 |---|---|
-| Latest validated version | `v08-fracture` (tag), folder `~/blender_bake_demo/temple_storm/v08_fracture/` |
-| Phase in progress | Phase 9 — Impacts and grass (`v09-impacts-grass`), branch `phase/09-impacts-grass` |
-| Next phase | Phase 9 (see docs/PLAN.md) |
+| Latest validated version | `v09-impacts-grass` (tag), folder `~/blender_bake_demo/temple_storm/v09_impacts_grass/` |
+| Phase in progress | None: the nine-phase plan is complete |
+| Next phase | None planned (see known limitations for follow-ups) |
 | Open decisions for the next phase | To be asked at the start of Phase 8 |
 | Public site | https://temple-storm.pages.dev (Cloudflare Pages project `temple-storm`, deployed from `site/` by `.github/workflows/deploy.yml`) |
 
@@ -25,6 +25,7 @@ Short, living status of the project. Update it every time a phase starts or clos
 | `v06-lightning` | `temple_storm/v06_lightning/` (published from `page/`) | `/v06-lightning/` | `docs/phases/06-lightning/README.md` |
 | `v07-atmosphere` | `temple_storm/v07_atmosphere/` (published from `page/`) | `/v07-atmosphere/` | `docs/phases/07-atmosphere/README.md` |
 | `v08-fracture` | `temple_storm/v08_fracture/` (published from `page/`) | `/v08-fracture/` | `docs/phases/08-fracture/README.md` |
+| `v09-impacts-grass` | `temple_storm/v09_impacts_grass/` (published from `page/`) | `/v09-impacts-grass/` | `docs/phases/09-impacts-grass/README.md` |
 
 ## Decisions taken
 
@@ -93,3 +94,4 @@ In addition to `docs/PLAN.md` section 4.5:
 - See also `docs/PLAN.md` section 1 and the limitations in each phase record.
 - Phase 7 leaves ~50-58 FPS on fixed shots (SSR) and 33 FPS with freezes during impacts: to address in Phase 8.
 - Phase 8: physics peak 4.8 ms in a three-boulder wave (budget 5); fracture dense zone fixed in the boulder's frame.
+- Phase 9: 38 FPS on the low-angle shot (grass ~2.5 ms, scar loop ~3 ms); first levers for a performance pass, with SSR and transparent objects in the SSR targets.
