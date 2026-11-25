@@ -1,0 +1,5 @@
+{
+  "version": "v05-living-lights",
+  "column_shot": {"camera": [11, 0.8, 15], "target": [1.5, 5.0, 0.5]},
+  "note": "v05 lightning: one polyline drawn as line segments, flash pulses, temple strike on a random capital with impulses on loose pieces"
+}
