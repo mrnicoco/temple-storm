@@ -54,7 +54,10 @@ for _b in boulders.make_all(sc): _b.data.materials.append(mat)
 
 # ---------------- limestone cliffs and outcrops (Phase 3) ----------------
 # ---------------- rock face along the escarpment (Phase 3) ----------------
-# escarpment face: continuous surface sewn into the terrain (Phase 3, step 2); cliff_face.py / cliff_scans.py kept for reference
+# ---------------- continuous escarpment face (Phase 3) ----------------
+import escarp_face                                       # cliff_face.py / cliff_scans.py kept for reference
+_ef, _ef_info = escarp_face.make_all(sc, mat)
+print('escarpment face', _ef_info)
 
 # ---------------- erosion (Phase 2) ----------------
 import erode, math
@@ -86,15 +89,19 @@ for o in objs:
     ca = o.data.color_attributes; ao = ca["AO"].data
     base = ca["BaseCol"].data if "BaseCol" in ca else None
     cav = ca["Cav"].data if "Cav" in ca else None               # boulders: carved depth darkens pits, grooves, cracks
+    bl = ca["Blend"].data if "Blend" in ca else None             # escarpment face: G talus, B rim blend weights
     for i in range(len(ao)):
         a = 0.15 + 0.85 * ao[i].color[0]
         if cav is not None: a *= 1.0 - 0.7 * cav[i].color[0]
         if base is not None:
             b = base[i].color; ao[i].color = (b[0] * a, b[1] * a, b[2] * a, a)    # alpha = AO alone (Phase 3 ground shader)
+        elif bl is not None:
+            c = bl[i].color; ao[i].color = (a, c[1], c[2], 1.0)
         else:
             ao[i].color = (a, a, a, 1.0)
     if base is not None: ca.remove(ca["BaseCol"])
     if cav is not None: ca.remove(ca["Cav"])
+    if bl is not None: ca.remove(ca["Blend"])
     ca.active_color = ca["AO"]
 
 # ---------------- export ----------------
