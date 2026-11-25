@@ -1078,7 +1078,7 @@ try {
       const h1 = grassHash(cell), h2 = grassHash(cell.add(17.3)), h3 = grassHash(cell.add(41.7)), h4 = grassHash(cell.add(7.1)), h5 = grassHash(cell.add(91.3)), h6 = grassHash(cell.add(3.9));
       const xz = cell.add(vec2(h1, h2)).mul(spacing);
       const sp = texture(gTex.splat, vec2(xz.x.add(65).div(130), xz.y.negate().add(65).div(130))).level(0);
-      const grassAmt = oneMinus(sp.x.add(sp.y.mul(1.4)).add(sp.z.mul(1.8)).clamp(0.0, 1.0));
+      const grassAmt = oneMinus(sp.x.mul(0.8).add(sp.y.mul(1.2)).add(sp.z.mul(1.6)).clamp(0.0, 1.0));
       const ground = texture(fineHTex, vec2(xz.x.add(T_HALF).div(T_FSTEP).add(0.5).div(T_FN), xz.y.add(T_HALF).div(T_FSTEP).add(0.5).div(T_FN))).level(0).x;
       const ouv = vec2(xz.x.add(OCC.half), xz.y.add(OCC.half)).div(OCC.half * 2);
       const inG = ouv.x.greaterThan(0.0).and(ouv.x.lessThan(1.0)).and(ouv.y.greaterThan(0.0)).and(ouv.y.lessThan(1.0));
@@ -1122,8 +1122,8 @@ try {
     const mesh = new THREE.InstancedMesh(geo, mat, count); mesh.frustumCulled = false; mesh.castShadow = false; mesh.receiveShadow = false;
     scene.add(mesh); return mesh;
   }
-  const grassNear = grassLayer(0.15, 16, 1.0, 0.0, 0.01, 13.0, 16.0);
-  const grassMid = grassLayer(0.36, 36, 2.2, 13.0, 16.0, 28.0, 35.0);
+  const grassNear = grassLayer(0.10, 16, 1.0, 0.0, 0.01, 13.0, 16.0);   // denser after review
+  const grassMid = grassLayer(0.26, 36, 2.0, 13.0, 16.0, 28.0, 35.0);
   // Mid-distance layers: thin streaks scrolling on two cylinders around the camera (parallax); the fog fades them.
   function rainSheet(radius, speed, cols) {
     // Additive: no scene fog (it would ADD the fog colour behind the layer: a visible boundary 14 / 28 m from the camera);
