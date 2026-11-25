@@ -581,28 +581,6 @@ try {
   }
   const groundMat = groundMaterial();
 
-  // ---------------- escarpment face (Phase 3): the cliff's own look, blended into the ground at its foot and rim ----------------
-  function faceMaterial() {
-    const m = new THREE.MeshStandardNodeMaterial();
-    const wp = positionWorld, s = float(1 / 1.6), vc = vertexColor();   // vc: R = AO, G = talus blend, B = rim blend
-    const col = triplanarTextures(texture(limeTex), null, null, s, wp, normalWorld).xyz;
-    const rhS = triplanarTextures(texture(limeRHTex), null, null, s, wp, normalWorld);
-    const wtr = triplanarTextures(texture(weatherTex), null, null, float(0.35), wp, normalWorld);
-    let c = col.mul(mix(vec3(0.72, 0.7, 0.66), vec3(1.0, 0.98, 0.94), wtr.x));                       // broad dark patina
-    const runoff = smoothstep(0.3, 0.8, mx_noise_float(vec3(wp.x.mul(2.0), wp.y.mul(0.1), wp.z.mul(2.0))).mul(0.5).add(0.5));
-    c = c.mul(oneMinus(runoff.mul(0.45)));                                                             // runoff streaks
-    const scree = texture(gTex.scree, vec2(wp.x.add(wp.z), wp.y).div(GROUND_TILE.scree)).xyz.mul(vec3(...GROUND_TINT.scree));
-    const rimGround = texture(gTex.grass, wp.xz.div(GROUND_TILE.grass)).xyz;
-    c = mix(c, scree, vc.y.mul(0.85));                                                                 // foot: into the talus
-    c = mix(c, rimGround, vc.z.mul(0.8));                                                              // rim: into the plateau
-    m.colorNode = c.mul(vc.x);
-    m.roughnessNode = tclamp(rhS.x.add(0.05), 0.8, 1.0);
-    m.metalnessNode = float(0);
-    m.normalNode = bumpFrom(rhS.y.mul(1.2), 1.6);
-    return m;
-  }
-  const faceMat = faceMaterial();
-
   // ---------------- scanned cliff faces (Phase 3): Poly Haven CC0 scans, recoloured toward the limestone ----------------
   const SCAN_IDS = ['coastal_cliff_01', 'coastal_cliff_02', 'mountainside'];
   const scanMats = {};
@@ -646,7 +624,6 @@ try {
     if (!g.attributes.normal) g.computeVertexNormals();
     if (!g.attributes.color) { const c = new Float32Array(g.attributes.position.count * 3).fill(1); g.setAttribute('color', new THREE.BufferAttribute(c, 3)); }
     m.castShadow = true; m.receiveShadow = true;
-    if (m.name.startsWith('Escarp_')) { m.material = faceMat; continue; }   // continuous escarpment face (visual; the terrain step collides)
     if (m.name.startsWith('CliffScan_')) { m.material = scanMats[SCAN_IDS.find(s => m.name.startsWith('CliffScan_' + s))]; continue; }   // visual only
     if (m.name.startsWith('Cliff_')) { m.material = cliffMat; cliffMeshes.push(m); continue; }   // limestone cliffs (Phase 3): static, trimesh colliders
     if (m.name.startsWith('Terrain')) { terrain = m; continue; }
