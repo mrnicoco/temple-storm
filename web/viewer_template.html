@@ -97,6 +97,7 @@ import { Fn, If, uniform, float, int, vec2, vec3, vec4, ivec2, uv, time, attribu
   positionLocal, positionView, normalize, mix, smoothstep, saturate, exp, pow, dot, floor, oneMinus, select, sin, fract,
   textureLoad, pass, renderOutput, convertToTexture, screenUV, mx_fractal_noise_float, cameraViewMatrix, varying,
   texture, triplanarTextures, bumpMap, lights as lightsOf, exp2, normalMap, vertexColor, normalLocal, abs, length, mx_noise_float, mx_worley_noise_float, normalView, positionWorld, normalWorld, cameraPosition,
+  atan, viewportSharedTexture,
   clamp as tclamp, max as tmax, min as tmin } from 'three/tsl';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { softParticles } from 'three/addons/tsl/utils/SoftParticles.js';
@@ -242,6 +243,11 @@ class GPUParticles {
     // close to the lens never becomes a full-screen quad.
     const camDist = cameraViewMatrix.mul(vec4(aA.xyz, 1.0)).z.negate();
     mat.scaleNode = select(aA.w.lessThan(aB.w), tmin(mix(aD.x, aD.y, t), camDist.mul(o.maxScreen || 0.3)), 0.0);
+    if (o.stretch) {   // velocity streaks (Phase 5.4): long along the on-screen velocity, thin across
+      const vv = cameraViewMatrix.mul(vec4(aB.xyz, 0.0)).xy, base = mix(aD.x, aD.y, t);
+      mat.rotationNode = atan(vv.y, vv.x).sub(Math.PI / 2);
+      mat.scaleNode = select(aA.w.lessThan(aB.w), vec2(base, base.add(vv.length().mul(o.stretch))), vec2(0.0, 0.0));
+    }
     this.uLight = uniform(1);
     mat.colorNode = this.lit ? aC.xyz.mul(this.uLight) : aC.xyz;
     const r = uv().sub(0.5).length().mul(2.0);
@@ -731,7 +737,9 @@ try {
   const dust = new GPUParticles(40000, { stage: 8192, gravity: -0.15, drag: 1.4, wind: 0.5, falloff: 2.0, inner: 0.55, heightSampler, groundFade: 0.35 });
   const gravel = new GPUParticles(24000, { stage: 8192, gravity: 9.8, drag: 0.3, ground: true, heightSampler, falloff: 1.2 });
   const fire = new GPUParticles(4000, { additive: true, gravity: -1.5, drag: 1.2, wind: 0.15, order: 3 });
-  const embers = new GPUParticles(4000, { additive: true, gravity: -0.6, drag: 0.4, wind: 0.6, order: 3 });
+  const embers = new GPUParticles(4000, { additive: true, stretch: 0.035, gravity: -0.6, drag: 0.4, wind: 0.6, order: 3 });
+  // Smoke above the flames and steam where the rain meets the coals (Phase 5.4): soft, lit, carried by the wind.
+  const smoke = new GPUParticles(3000, { gravity: -0.4, drag: 0.9, wind: 1.0, order: 4, falloff: 2.2, inner: 0.6, soft: 1.5, maxScreen: 0.5 });
   const splash = new GPUParticles(16000, { additive: true, gravity: 6, drag: 0, order: 2 });
   const mist = new GPUParticles(256, { stage: 128, drag: 0, wind: 0, order: 0, falloff: 2.0, inner: 0.55, soft: 3, maxScreen: 0.6 });
   for (const s of particleSystems) scene.add(s.sprite);
@@ -810,6 +818,16 @@ try {
     m.colorNode = c.mul(1.5).mul(inside);
     return m;
   }
+  // Heat shimmer (Phase 5.4): a plane above each fire re-reads the rendered image with a rising noise offset.
+  const shimmerMat = (() => {
+    const m = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide });
+    const q = uv(), sy = q.y.mul(4).sub(time.mul(2.2));
+    const n = vec2(mx_noise_float(vec3(q.x.mul(6), sy, 0.0)), mx_noise_float(vec3(q.x.mul(6), sy, 3.0)));
+    const edge = smoothstep(0.0, 0.25, q.x).mul(oneMinus(smoothstep(0.75, 1.0, q.x))).mul(smoothstep(0.0, 0.3, q.y)).mul(oneMinus(smoothstep(0.6, 1.0, q.y)));
+    m.colorNode = viewportSharedTexture(screenUV.add(n.mul(0.006).mul(edge))).rgb;
+    m.opacityNode = edge;
+    return m;
+  })();
   const braziers = [], bronzeMat = bronzeMaterial();
   const standMat = bronzeMaterial(); standMat.colorNode = standMat.colorNode.mul(BOWL_SHADE);   // the stand is under the bowl: in its penumbra
   for (const side of ['L', 'R']) {
@@ -829,6 +847,8 @@ try {
     const flameU = uniform(1.0), flames = [[1.0, 0, 1.0], [0.82, FB.frames / 2, 0.9]].map(([k, ph, sp]) => {   // two billboards, half a loop apart
       const fm = new THREE.Mesh(new THREE.PlaneGeometry(1.6 * k, 2.4 * k), flameMaterial(flameU, ph, sp));
       fm.position.set(x, y + 1.16 + 1.2 * k, z); fm.renderOrder = 3; scene.add(fm); return fm; });   // sim base on the coal bed
+    const shimmer = new THREE.Mesh(new THREE.PlaneGeometry(1.3, 1.8), shimmerMat); shimmer.position.set(x, y + 2.9, z); shimmer.renderOrder = 5;
+    scene.add(shimmer); flames.push(shimmer);                                     // billboarded and toggled with the flames
     braziers.push({ x, y: y + 1.38, z, light, coalU, flameU, flames, bowl: BOWL[bi], lightBase: light.position.clone(), seed: Math.random() * 100, flare: 0, fl: 1 });
   }
   let braziersOn = true;
@@ -1396,9 +1416,13 @@ try {
         const k = rand(0.6, 1.3) * (livingFire ? 0.75 + 0.25 * fl : 1);
         fire.emit(b.x + rand(-0.28, 0.28), b.y, b.z + rand(-0.28, 0.28), rand(-0.2, 0.2), rand(1.2, 2.4), rand(-0.2, 0.2), rand(0.35, 0.7), rand(0.45, 0.75), 0.08, 2.3 * k, 0.8 * k, 0.18 * k, 0.5);
       }
-      if (Math.random() < dt * 9 * (DENS > 1 ? 4 : 1)) embers.emit(b.x + rand(-0.2, 0.2), b.y + 0.3, b.z + rand(-0.2, 0.2), rand(-0.6, 0.6), rand(1.5, 3.5), rand(-0.6, 0.6), rand(1.8, 3.6), 0.09, 0.03, 5, 1.6, 0.35, 1);
+      if (Math.random() < dt * 9 * (DENS > 1 ? 4 : 1)) embers.emit(b.x + rand(-0.2, 0.2), b.y + 0.3, b.z + rand(-0.2, 0.2), rand(-0.6, 0.6), rand(2.0, 4.0), rand(-0.6, 0.6), rand(1.8, 3.6), 0.018, 0.008, 6, 2.2, 0.5, 1);   // fine sparks
+      if (livingFire && Math.random() < dt * 7) { const k = rand(0.8, 1.2);                // dark smoke, warm from the fire below
+        smoke.emit(b.x + rand(-0.15, 0.15), b.y + 1.5 + b.flare * 0.3, b.z + rand(-0.15, 0.15), rand(-0.1, 0.1), rand(0.4, 0.8), rand(-0.1, 0.1), rand(4, 6.5), 0.35 * k, 2.0 * k, 0.11, 0.08, 0.06, 0.32); }
+      if (livingFire && rainLevel > 0.05 && Math.random() < dt * 10 * rainLevel)            // steam where the rain meets the coals
+        smoke.emit(b.x + rand(-0.4, 0.4), b.y + 0.05, b.z + rand(-0.4, 0.4), 0, rand(1.2, 2.2), 0, rand(0.8, 1.5), 0.12, 0.55, 0.55, 0.55, 0.58, 0.22);
       if (b.burst) { b.burst = false;                                                 // a flare throws a sheaf of embers
-        for (let i = 0; i < (DENS > 1 ? 40 : 14); i++) embers.emit(b.x + rand(-0.25, 0.25), b.y + 0.3, b.z + rand(-0.25, 0.25), rand(-1, 1), rand(2.5, 5), rand(-1, 1), rand(1.5, 3), 0.09, 0.03, 5, 1.6, 0.35, 1); }
+        for (let i = 0; i < (DENS > 1 ? 40 : 14); i++) embers.emit(b.x + rand(-0.25, 0.25), b.y + 0.3, b.z + rand(-0.25, 0.25), rand(-1, 1), rand(3, 6), rand(-1, 1), rand(1.5, 3), 0.02, 0.008, 6, 2.2, 0.5, 1); }
     }
     if (livingFire && braziersOn) bloomPass.strength.value = 0.55 * (0.85 + 0.15 * (braziers[0].fl + braziers[1].fl) / 2);   // bloom breathes with the fire
     const splashes = Math.floor(rainLevel * 70 * dt * 60 / 2 * (DENS > 1 ? 6 : 1));
