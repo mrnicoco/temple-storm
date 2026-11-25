@@ -107,7 +107,7 @@ impl App {
             let tex = g.renderer.capture_texture(s.width as usize, s.height as usize);
             unsafe {
                 let cb = g.queue.commandBuffer().unwrap();
-                g.renderer.encode(&cb, &tex, &cam, true);
+                g.renderer.encode(&cb, &tex, &cam, self.start.elapsed().as_secs_f32(), true);
                 cb.commit();
                 cb.waitUntilCompleted();
             }
@@ -118,7 +118,7 @@ impl App {
         let Some(drawable) = (unsafe { g.layer.nextDrawable() }) else { return false };
         unsafe {
             let cb = g.queue.commandBuffer().expect("command buffer");
-            g.renderer.encode(&cb, &drawable.texture(), &cam, false);
+            g.renderer.encode(&cb, &drawable.texture(), &cam, self.start.elapsed().as_secs_f32(), false);
             cb.presentDrawable(ProtocolObject::from_ref(&*drawable));
             cb.commit();
             self.pending = Some(cb);

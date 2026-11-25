@@ -47,3 +47,22 @@ In progress. See `docs/PLAN.md`, Phase 12, and `baseline/`.
 With the v11 page running in Chrome at the same time, the native app drops to 101-109 FPS: measurements must be taken with Chrome idle.
 
 **Keys and options.** `1`-`8` measurement shots; `TEMPLE_SHOT`, `TEMPLE_CAPTURE=file.png` (saves the frame at 2 s and quits), `TEMPLE_EXIT_AFTER`, `TEMPLE_ASSETS`.
+
+## 12.3 Materials (first part: stone, ground, bronze, coals)
+
+Ported from the v11 node materials into `native/shaders/scene.metal`, one function per material returning albedo, normal, roughness, metalness and emission:
+- **Granite** (temple and loose stones): triplanar granite, roughness/height and weathering sets (three.js TriplanarTexturesNode weights and planes), exact edge wear from each piece's box or cylinder (`ext`), grime from the baked AO, patina, lichen, crust, runoff; per-stone tint from a hash of its name; wet stone with the rain shelter map, streaks, water films with rain ripples on flat open slabs.
+- **Ground**: the four Blender sets (grass, dirt, scree, rock) blended by the splat with height-based transitions, far scale, rock projected sideways on steep faces, macro variation, mud in hollows, puddles with ripples, wetness; AO from the vertex alpha.
+- **Bronze** and **coals**: verdigris and soot from the vertex colours, glowing cracks (cellular noise).
+- MaterialX `mx_noise_float` and `mx_worley_noise_float` replaced by Perlin gradient noise and cellular noise in MSL (same role and range, not bit-identical patterns).
+- Images that three.js loads with `flipY` are sampled with V flipped, so world-mapped textures (splat, shelter map, terrain lightmaps) line up exactly.
+
+**No 16-sampler limit.** The scene shader binds all 22 textures at once (two samplers). The ground no longer needs the packed workaround of v11 except where the data is already packed.
+
+**Optimisation.** The ground samples only the layers present at each pixel, the far scale only beyond 18 m, the steep-face rock only on steep faces, and the ripples only in puddles, with explicit gradients since the branches are per pixel. Wide shot: 9.9 → 6.8 ms GPU.
+
+**Measurements** (2560×1440, Chrome idle): rain 5.7 ms, brazier 7.2, wide 6.8, stone 7.0, low 6.4, field 6.5, plaza 6.5, wave 6.5 ms GPU; 115-123 FPS.
+
+**Finding.** Side by side with v11, the materials read the same (grain, wear, lichen, wet slabs), but the native image stays much darker: in v11 most of the light on stone and ground near the braziers is direct, real-time light with shadows. Roughness and metalness are computed but unused until direct lights exist. Decision proposed: bring real-time lights and shadows (planned in 12.5) before the grass.
+
+Note: setting the v11 camera from script on the stone shot ends at y 3.49 instead of 2.2 (the free camera's constraints move it); comparison shots should be taken with the camera constraints off.

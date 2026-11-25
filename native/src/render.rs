@@ -16,11 +16,11 @@ type Buf = Retained<ProtocolObject<dyn MTLBuffer>>;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct Frame { view_proj: Mat4, cam_pos: Vec4, lm_k: [Vec4; 6], lmu: Vec4, lm_gain: Vec4, braz_tint: Vec4, hemi_sky: Vec4, hemi_ground: Vec4, fog: Vec4 }
+struct Frame { view_proj: Mat4, cam_pos: Vec4, lm_k: [Vec4; 6], lmu: Vec4, lm_gain: Vec4, braz_tint: Vec4, hemi_sky: Vec4, hemi_ground: Vec4, fog: Vec4, occ: Vec4 }
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct Draw { model: Mat4, kind: i32, pad: [i32; 3] }
+struct Draw { model: Mat4, ext: Vec4, tint: Vec4, kind: i32, pad: [i32; 3] }
 
 pub struct Camera { pub pos: Vec3, pub target: Vec3, pub fov_y_deg: f32 }
 
@@ -123,14 +123,19 @@ impl Renderer {
         let s_clamp = sampler(MTLSamplerAddressMode::ClampToEdge);
         let vb = buffer(dev, &scene.vertices);
         let ib = buffer(dev, &scene.indices);
-        let draws = scene.meshes.iter().map(|m| (Draw { model: m.model, kind: m.kind as i32, pad: [0; 3] }, m.first_index, m.index_count, m.base_vertex)).collect();
+        let draws = scene.meshes.iter().map(|m| (Draw { model: m.model, ext: Vec4::from(m.ext), tint: Vec3::from(m.tint).extend(1.0), kind: m.kind as i32, pad: [0; 3] }, m.first_index, m.index_count, m.base_vertex)).collect();
 
         let t = |f: &str, srgb: bool| load_texture(dev, queue, &format!("{assets}/{f}"), srgb);
+        // Order = the T_* slots of scene.metal. 22 textures in one shader: the WebGPU version had to split them (16 samplers).
         let textures = vec![
-            t("granite_color.jpg", true), t("limestone_color.jpg", true),
+            t("granite_color.jpg", true), t("granite_rh.jpg", false), t("weather.jpg", false), t("limestone_color.jpg", true), t("limestone_rh.jpg", false),
+            t("grass_color.jpg", true), t("grass_rh.jpg", false), t("dirt_color.jpg", true), t("dirt_rh.jpg", false),
+            t("scree_color.jpg", true), t("scree_rh.jpg", false), t("rock_color.jpg", true), t("rock_rh.jpg", false),
+            t("ground_splat.png", false), t("ground_hollow.png", false), t("rain_occ.png", false),
             t("lm_temple_moon.jpg", false), t("lm_temple_sky.jpg", false), t("lm_temple_brazierL.jpg", false), t("lm_temple_brazierR.jpg", false),
             t("lm_terrain_cool.jpg", false), t("lm_terrain_braziers.jpg", false),
         ];
+        let occ: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(format!("{assets}/rain_occ.json")).expect("rain_occ.json")).expect("json");
 
         // Baked light metadata (scene/bake_light.py): decode = (2^(e * log2(1 + k lmax)) - 1) / k
         let meta: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(format!("{assets}/lightmaps.json")).expect("lightmaps.json")).expect("json");
@@ -144,15 +149,16 @@ impl Renderer {
             view_proj: Mat4::IDENTITY, cam_pos: Vec4::ZERO,
             lm_k: [k("lm_temple_moon"), k("lm_temple_sky"), k("lm_temple_brazierL"), k("lm_temple_brazierR"), k("lm_terrain_cool"), k("lm_terrain_braziers")],
             lmu: Vec4::new(moon, sky, 1.0, 1.0),
-            lm_gain: Vec4::new(1.0, 4.0, cool_t, 0.0),
+            lm_gain: Vec4::new(1.0, 4.0, cool_t, 1.0),     // w: WET, held at 1 by night
             braz_tint: Vec4::new(tint[0].as_f64().unwrap() as f32, tint[1].as_f64().unwrap() as f32, tint[2].as_f64().unwrap() as f32, 0.0),
             hemi_sky: (srgb_to_linear(0x4a5a7a) * 0.3).extend(0.0),
             hemi_ground: (srgb_to_linear(0x15110d) * 0.3).extend(0.0),
             fog: srgb_to_linear(0x1c2430).extend(0.017),
+            occ: Vec4::new(occ["half"].as_f64().unwrap() as f32, occ["hmax"].as_f64().unwrap() as f32, 0.0, 0.0),
         };
-        let counts = [Kind::Temple, Kind::Loose, Kind::Terrain, Kind::Cliff, Kind::Brazier].map(|k| scene.meshes.iter().filter(|m| m.kind == k).count());
-        let stats = format!("{{\"meshes\":{},\"vertices\":{},\"triangles\":{},\"temple\":{},\"loose\":{},\"terrain\":{},\"cliffs\":{},\"braziers\":{}}}",
-            scene.meshes.len(), scene.vertices.len(), scene.indices.len() / 3, counts[0], counts[1], counts[2], counts[3], counts[4]);
+        let counts = [Kind::Temple, Kind::Loose, Kind::Terrain, Kind::Cliff, Kind::Brazier, Kind::Coals].map(|k| scene.meshes.iter().filter(|m| m.kind == k).count());
+        let stats = format!("{{\"meshes\":{},\"vertices\":{},\"triangles\":{},\"temple\":{},\"loose\":{},\"terrain\":{},\"cliffs\":{},\"braziers\":{},\"coals\":{}}}",
+            scene.meshes.len(), scene.vertices.len(), scene.indices.len() / 3, counts[0], counts[1], counts[2], counts[3], counts[4], counts[5]);
         Renderer { device, scene_pso, tone_pso, tone_pso_capture, depth_state, s_rep, s_clamp, vb, ib, draws, textures, hdr: None, depth: None, size: (0, 0), frame, exposure: 1.3, stats }
     }
 
@@ -164,14 +170,14 @@ impl Renderer {
     }
 
     /// Encodes the scene and the tone mapping into `out` (the drawable, or a capture texture).
-    pub fn encode(&mut self, cb: &ProtocolObject<dyn MTLCommandBuffer>, out: &ProtocolObject<dyn MTLTexture>, cam: &Camera, capture: bool) {
+    pub fn encode(&mut self, cb: &ProtocolObject<dyn MTLCommandBuffer>, out: &ProtocolObject<dyn MTLTexture>, cam: &Camera, time: f32, capture: bool) {
         let (w, h) = unsafe { (out.width(), out.height()) };
         self.ensure_targets(w, h);
         let aspect = w as f32 / h as f32;
         let proj = perspective_infinite_reverse(cam.fov_y_deg.to_radians(), aspect, 0.1);
         let view = look_at(cam.pos, cam.target, Vec3::Y);
         self.frame.view_proj = proj * view;
-        self.frame.cam_pos = cam.pos.extend(1.0);
+        self.frame.cam_pos = cam.pos.extend(time);
         let hdr = self.hdr.as_ref().unwrap();
         let depth = self.depth.as_ref().unwrap();
         unsafe {

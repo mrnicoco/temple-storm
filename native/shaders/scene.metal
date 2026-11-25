@@ -1,4 +1,5 @@
-// Temple of the Storm — native scene shaders (Phase 12.2: geometry and baked lighting).
+// Temple of the Storm — native scene shaders.
+// 12.2: geometry and baked lighting.  12.3: the v11 materials (granite, ground, bronze, coals), all textures bound at once.
 #include <metal_stdlib>
 using namespace metal;
 
@@ -6,22 +7,29 @@ struct Vtx { packed_float3 p; packed_float3 n; packed_float4 c; float2 uv; };
 
 struct Frame {
     float4x4 viewProj;
-    float4 camPos;
+    float4 camPos;          // xyz, w = time (s)
     float4 lmK[6];          // per lightmap: x = k, y = log2(1 + k * lmax)  (0 moon, 1 sky, 2 brazL, 3 brazR, 4 terrain cool, 5 terrain braziers)
     float4 lmu;             // live scale: moon, sky, brazierL, brazierR
-    float4 lmGain;          // x LM_COOL, y LM_WARM, z cool terrain factor
+    float4 lmGain;          // x LM_COOL, y LM_WARM, z cool terrain factor, w WET
     float4 brazTint;
     float4 hemiSky;         // rgb linear * intensity
     float4 hemiGround;
     float4 fog;             // rgb linear, w density
+    float4 occ;             // rain shelter map: x half size, y max height
 };
 
-struct Draw { float4x4 model; int kind; int3 pad; };
+struct Draw { float4x4 model; float4 ext; float4 tint; int kind; int pad0; int pad1; int pad2; };
+
+enum { K_TEMPLE = 0, K_LOOSE = 1, K_TERRAIN = 2, K_CLIFF = 3, K_BRONZE = 4, K_COALS = 5 };
+
+// Texture slots (no 16-sampler limit here: every set is bound at once).
+enum { T_GRANITE, T_GRANITE_RH, T_WEATHER, T_LIME, T_LIME_RH, T_GRASS, T_GRASS_RH, T_DIRT, T_DIRT_RH, T_SCREE, T_SCREE_RH,
+       T_ROCK, T_ROCK_RH, T_SPLAT, T_HOLLOW, T_RAIN_OCC, T_LM_MOON, T_LM_SKY, T_LM_BL, T_LM_BR, T_LM_COOL, T_LM_BRAZ, T_COUNT };
 
 struct VOut {
     float4 pos [[position]];
-    float3 pw;      // world position
-    float3 pl;      // local position (each stone's own space, for its textures)
+    float3 pw;
+    float3 pl;
     float3 nw;
     float3 nl;
     float4 col;
@@ -43,57 +51,269 @@ vertex VOut vs_scene(uint vid [[vertex_id]], const device Vtx* v [[buffer(0)]],
     return o;
 }
 
+// ---------------- helpers ----------------
 static float3 lmDecode(float3 e, float4 k) { return (exp2(e * k.y) - 1.0) / k.x; }
 static float  lmDecode1(float e, float4 k) { return (exp2(e * k.y) - 1.0) / k.x; }
 
-static float3 triplanar(texture2d<float> t, sampler s, float3 p, float3 n, float scale) {
-    float3 w = pow(abs(n), 4.0); w /= (w.x + w.y + w.z);
-    return t.sample(s, p.zy * scale).rgb * w.x + t.sample(s, p.xz * scale).rgb * w.y + t.sample(s, p.xy * scale).rgb * w.z;
+// three.js loads these images with flipY: sample (u, -v) with a repeating sampler, (u, 1 - v) with a clamped one.
+static float4 texF(texture2d<float> t, sampler s, float2 uv) { return t.sample(s, float2(uv.x, -uv.y)); }
+static float4 texFC(texture2d<float> t, sampler s, float2 uv) { return t.sample(s, float2(uv.x, 1.0 - uv.y)); }
+
+// three.js TriplanarTexturesNode: weights |n| / sum, planes yz, zx, xy.
+static float4 triplanar(texture2d<float> t, sampler s, float3 p, float3 n, float scale) {
+    float3 bf = normalize(abs(n)); bf /= (bf.x + bf.y + bf.z);
+    return texF(t, s, p.yz * scale) * bf.x + texF(t, s, p.zx * scale) * bf.y + texF(t, s, p.xy * scale) * bf.z;
 }
 
-// Light coming up from the terrain lightmap at a world position (terrain textures are stored flipped).
+// Gradient noise (Perlin), in about [-1, 1], standing in for MaterialX mx_noise_float.
+static float3 hash33(float3 p) {
+    p = float3(dot(p, float3(127.1, 311.7, 74.7)), dot(p, float3(269.5, 183.3, 246.1)), dot(p, float3(113.5, 271.9, 124.6)));
+    return -1.0 + 2.0 * fract(sin(p) * 43758.5453123);
+}
+static float noise3(float3 p) {
+    float3 i = floor(p), f = fract(p), u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    float n000 = dot(hash33(i), f), n100 = dot(hash33(i + float3(1, 0, 0)), f - float3(1, 0, 0));
+    float n010 = dot(hash33(i + float3(0, 1, 0)), f - float3(0, 1, 0)), n110 = dot(hash33(i + float3(1, 1, 0)), f - float3(1, 1, 0));
+    float n001 = dot(hash33(i + float3(0, 0, 1)), f - float3(0, 0, 1)), n101 = dot(hash33(i + float3(1, 0, 1)), f - float3(1, 0, 1));
+    float n011 = dot(hash33(i + float3(0, 1, 1)), f - float3(0, 1, 1)), n111 = dot(hash33(i + float3(1, 1, 1)), f - float3(1, 1, 1));
+    return 1.6 * mix(mix(mix(n000, n100, u.x), mix(n010, n110, u.x), u.y), mix(mix(n001, n101, u.x), mix(n011, n111, u.x), u.y), u.z);
+}
+// Cellular noise, distance to the nearest feature point (MaterialX mx_worley_noise_float, jitter 1).
+static float worley3(float3 p) {
+    float3 i = floor(p), f = fract(p); float d = 8.0;
+    for (int z = -1; z <= 1; z++) for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+        float3 o = float3(x, y, z); float3 r = o + (hash33(i + o) * 0.5 + 0.5) - f; d = min(d, dot(r, r));
+    }
+    return sqrt(d);
+}
+
+// Bump from any height (three.js BumpMapNode construction: normalized surface derivatives).
+static float3 bumpFrom(float H, float scale, float3 pw, float3 n) {
+    float dHx = dfdx(H) * scale, dHy = dfdy(H) * scale;
+    float3 sx = normalize(dfdx(pw)), sy = normalize(dfdy(pw));
+    float3 r1 = cross(sy, n), r2 = cross(n, sx);
+    float det = dot(sx, r1);
+    float3 grad = sign(det) * (dHx * r1 + dHy * r2);
+    return normalize(abs(det) * n - grad);
+}
+
+// Rain ripples on puddles (v11 Phase 7.4): two layers of cells, one drop per cell every ~0.8 s.
+static float ripples(float3 P, float t, float wet) {
+    float h = 0.0;
+    const float2 L[2] = { float2(3.0, 0.0), float2(4.3, 0.37) };
+    for (int i = 0; i < 2; i++) {
+        float2 q = P.xz * L[i].x, cell = floor(q), f = fract(q);
+        float2 rnd = float2(fract(sin(dot(cell, float2(12.9898, 78.233))) * 43758.5453), fract(sin(dot(cell, float2(39.346, 11.135))) * 24634.6345));
+        float ph = fract(t * 1.25 + rnd.x * 7.0 + L[i].y);
+        float d = length(f - (rnd * 0.6 + 0.2)), e = d - ph * 0.45;
+        h += sin(e * 40.0) * exp(-abs(e) * 25.0) * (1.0 - ph) * (rnd.y < wet * 0.9 ? 1.0 : 0.0);
+    }
+    return h;
+}
+
+// Wetness (v11 Phase 7.3): less on vertical faces, almost none under cover (rain shelter map).
+static float wetAt(float3 P, float3 n, bool shelter, constant Frame& F, texture2d<float> occ, sampler sc) {
+    float up = saturate(n.y);
+    float w = F.lmGain.w * mix(0.6, 1.0, up);
+    if (shelter) {
+        float2 ouv = (P.xz + F.occ.x) / (F.occ.x * 2.0);
+        bool inG = all(ouv > 0.0) && all(ouv < 1.0);
+        float covered = (inG && P.y < texFC(occ, sc, ouv).x * F.occ.y - 0.2) ? 1.0 : 0.0;
+        w *= 1.0 - covered * smoothstep(0.3, 0.8, up) * 0.9;
+    }
+    return w;
+}
+static float streaksAt(float3 P, float3 n, float wet) {
+    return smoothstep(0.55, 0.85, noise3(float3(P.x * 7.0 + P.z * 7.0, P.y * 0.35, P.z * 3.0)) * 0.5 + 0.5) * (1.0 - abs(n.y)) * wet;
+}
+
+// Light coming from the terrain lightmaps at a world position.
 static float3 terrainLight(float3 pw, constant Frame& F, texture2d<float> cool, texture2d<float> braz, sampler s) {
-    float2 tuv = float2((pw.x + 65.0) / 130.0, 1.0 - (-pw.z + 65.0) / 130.0);
-    float3 coolT = lmDecode(cool.sample(s, tuv).rgb, F.lmK[4]) * F.lmGain.z;
-    float3 pk = braz.sample(s, tuv).rgb;
+    float2 tuv = float2((pw.x + 65.0) / 130.0, (-pw.z + 65.0) / 130.0);
+    float3 coolT = lmDecode(texFC(cool, s, tuv).rgb, F.lmK[4]) * F.lmGain.z;
+    float3 pk = texFC(braz, s, tuv).rgb;
     float warm = lmDecode1(pk.x, F.lmK[5]) * F.lmu.z + lmDecode1(pk.y, F.lmK[5]) * F.lmu.w;
     return coolT * F.lmGain.x + F.brazTint.rgb * warm * F.lmGain.y;
 }
 
-fragment float4 fs_scene(VOut in [[stage_in]], constant Frame& F [[buffer(1)]], constant Draw& D [[buffer(2)]],
-                         texture2d<float> granite [[texture(0)]], texture2d<float> limestone [[texture(1)]],
-                         texture2d<float> lmMoon [[texture(2)]], texture2d<float> lmSky [[texture(3)]],
-                         texture2d<float> lmBL [[texture(4)]], texture2d<float> lmBR [[texture(5)]],
-                         texture2d<float> lmCool [[texture(6)]], texture2d<float> lmBraz [[texture(7)]],
-                         sampler sRep [[sampler(0)]], sampler sClamp [[sampler(1)]]) {
-    float3 N = normalize(in.nw);
-    float3 hemi = mix(F.hemiGround.rgb, F.hemiSky.rgb, N.y * 0.5 + 0.5) * M_1_PI_F;   // three.js hemisphere light, Lambert
-    float3 albedo, light;
-    if (D.kind == 0) {            // temple: granite x baked lightmaps (moon, sky, two braziers)
-        float3 g = triplanar(granite, sRep, in.pl, normalize(in.nl), 1.0 / 0.45);
-        albedo = mix(float3(0.33, 0.325, 0.32), g, 0.7) * float3(0.9, 0.9, 0.88);
-        float2 u = in.uv;
-        float3 cool = lmDecode(lmMoon.sample(sClamp, u).rgb, F.lmK[0]) * F.lmu.x + lmDecode(lmSky.sample(sClamp, u).rgb, F.lmK[1]) * F.lmu.y;
-        float3 warm = lmDecode(lmBL.sample(sClamp, u).rgb, F.lmK[2]) * F.lmu.z + lmDecode(lmBR.sample(sClamp, u).rgb, F.lmK[3]) * F.lmu.w;
-        light = cool * F.lmGain.x + warm * F.lmGain.y + hemi;
-    } else if (D.kind == 2) {     // terrain: baked base colour x AO in the vertex colour, terrain lightmaps
-        albedo = in.col.rgb;
-        light = terrainLight(in.pw, F, lmCool, lmBraz, sClamp) + hemi;
-    } else if (D.kind == 1) {     // loose granite stones and fallen drums: light from the ground below
-        float3 g = triplanar(granite, sRep, in.pl, normalize(in.nl), 1.0 / 0.45);
-        albedo = mix(float3(0.33, 0.325, 0.32), g, 0.7) * in.col.r;
-        light = terrainLight(in.pw, F, lmCool, lmBraz, sClamp) * 0.5 + hemi;
-    } else if (D.kind == 3) {     // limestone cliffs
-        albedo = triplanar(limestone, sRep, in.pw, N, 1.0 / 1.6) * in.col.rgb;
-        light = hemi;
-    } else {                      // bronze braziers
-        albedo = float3(0.30, 0.19, 0.08) * in.col.r;
-        light = terrainLight(in.pw, F, lmCool, lmBraz, sClamp) * 0.5 + hemi;
+struct Surface { float3 albedo; float3 n; float rough; float metal; float3 emissive; };
+
+// ---------------- granite (v11 Phase 2, 7.3, 7.4) ----------------
+static Surface granite(VOut in, constant Frame& F, constant Draw& D, array<texture2d<float>, T_COUNT> T, sampler sr, sampler sc) {
+    float3 P = in.pl, Nl = normalize(in.nl), Nw = normalize(in.nw);
+    const float s = 1.0 / 0.45;
+    float3 col = triplanar(T[T_GRANITE], sr, P, Nl, s).rgb;
+    float4 rhS = triplanar(T[T_GRANITE_RH], sr, P, Nl, s);
+    float rough = rhS.x, height = rhS.y;
+    float3 base = mix(float3(0.33, 0.325, 0.32), col, 0.7);
+    // exact distance to the nearest edge, from the piece's box or cylinder
+    float3 hx = D.ext.xyz, q = hx - abs(P);
+    float boxEdge = q.x + q.y + q.z - min(q.x, min(q.y, q.z)) - max(q.x, max(q.y, q.z));
+    float cylEdge = abs(Nl.y) > 0.5 ? hx.x - length(P.xz) : hx.y - abs(P.y);
+    float edgeDist = mix(boxEdge, cylEdge, D.ext.w);
+    float wear = 1.0 - smoothstep(0.0, mix(0.02, 0.085, height), edgeDist);
+    float ao = in.col.x;
+    float grime = 1.0 - smoothstep(0.25, 0.85, ao);
+    float vertical = 1.0 - abs(Nl.y), up = smoothstep(-0.2, 0.8, Nl.y);
+    float coarse = triplanar(T[T_GRANITE_RH], sr, P, Nl, s * 0.14).y;
+    float4 wtr = triplanar(T[T_WEATHER], sr, P, Nl, 0.5);
+    float pits = smoothstep(0.62, 0.9, wtr.z);
+    float relief = height * 0.55 + coarse * 1.3 - pits * 0.9;
+    float patina = wtr.x;
+    float lichen = smoothstep(0.7, 0.8, wtr.y + up * 0.1 + grime * 0.05);
+    float crust = smoothstep(0.9, 0.96, wtr.z) * up;
+    float runoff = smoothstep(0.25, 0.8, noise3(float3(P.x * 3.0, P.y * 0.18, P.z * 3.0)) * 0.5 + 0.5) * vertical * smoothstep(-0.2, 0.9, P.y / (hx.y + 0.001));
+    base *= D.tint.rgb;
+    base *= mix(float3(0.86, 0.85, 0.82), float3(1.07, 1.0, 0.88), patina);
+    base = mix(base, base * 1.18 + 0.02, wear * 0.7);
+    base = mix(base, base * float3(0.6, 0.57, 0.5), grime * 0.75);
+    base *= 1.0 - runoff * 0.45;
+    base = mix(base, float3(0.36, 0.38, 0.3), lichen * 0.6);
+    base = mix(base, float3(0.42, 0.27, 0.08), crust * 0.6);
+    Surface o;
+    o.albedo = base * ao;
+    o.rough = clamp(0.8 + rough * 0.12 + grime * 0.06 + lichen * 0.05 - wear * 0.04, 0.7, 0.98);
+    o.metal = 0.0;
+    float3 n = bumpFrom(relief, 1.2, in.pw, Nw);
+    // wet stone, water films on flat open slabs, rain ripples in them
+    float w = wetAt(in.pw, Nw, true, F, T[T_RAIN_OCC], sc), st = streaksAt(in.pw, Nw, F.lmGain.w);
+    o.albedo *= mix(1.0, 0.6, w) * (1.0 - st * 0.15);
+    o.rough = mix(o.rough, 0.12, clamp(w * 0.8 + st * 0.15, 0.0, 0.95));
+    float pd = smoothstep(0.62, 0.8, noise3(float3(in.pw.xz * 0.55, 2.0)) * 0.5 + 0.5) * smoothstep(0.92, 0.99, Nw.y) * w;
+    o.albedo *= mix(1.0, 0.55, pd);
+    o.rough = mix(o.rough, 0.03, pd);
+    o.n = normalize(bumpFrom(ripples(in.pw, F.camPos.w, F.lmGain.w) * pd * 0.021, 1.0, in.pw, Nw) + n);
+    o.emissive = 0.0;
+    return o;
+}
+
+// ---------------- ground (v11 Phase 3, 7.3, 7.4) ----------------
+static Surface ground(VOut in, constant Frame& F, array<texture2d<float>, T_COUNT> T, sampler sr, sampler sc) {
+    float3 wp = in.pw, Nw = normalize(in.nw);
+    float2 suv = float2((wp.x + 65.0) / 130.0, (-wp.z + 65.0) / 130.0);
+    float4 sp = texFC(T[T_SPLAT], sc, suv);
+    float hollow = texFC(T[T_LM_BRAZ], sc, suv).z;                // packed with the brazier lightmap (v11)
+    float far = smoothstep(18.0, 60.0, distance(F.camPos.xyz, wp));
+    const float tile[4] = { 2.4, 3.0, 3.4, 6.0 };
+    const float3 tint[4] = { float3(1.0), float3(0.62, 0.6, 0.58), float3(0.74), float3(0.82, 0.82, 0.8) };
+    float w[4] = { saturate(1.0 - sp.x - sp.y - sp.z), sp.x, sp.y, sp.z };
+    // Only the layers present at this pixel are sampled (explicit gradients: the branches are per pixel).
+    float2 gx = dfdx(wp.xz) * float2(1, -1), gy = dfdy(wp.xz) * float2(1, -1);
+    float3 c[4]; float4 rh[4]; float a[4];
+    for (int i = 0; i < 4; i++) {
+        c[i] = 0.0; rh[i] = 0.0; a[i] = 0.0;
+        if (w[i] <= 0.0) continue;
+        texture2d<float> tc = T[T_GRASS + 2 * i], tr = T[T_GRASS_RH + 2 * i];
+        float2 uvN = wp.xz / tile[i] * float2(1, -1);
+        gradient2d gN(gx / tile[i], gy / tile[i]);
+        c[i] = tc.sample(sr, uvN, gN).rgb;
+        if (far > 0.0) {
+            float2 uvF = (wp.xz / (tile[i] * 4.3) + float2(0.37, 0.71)) * float2(1, -1);
+            c[i] = mix(c[i], tc.sample(sr, uvF, gradient2d(gx / (tile[i] * 4.3), gy / (tile[i] * 4.3))).rgb, far);
+        }
+        rh[i] = tr.sample(sr, uvN, gN);
+        a[i] = w[i] * (rh[i].y + 0.5);
     }
-    float3 c = albedo * light;
+    float amax = max(max(a[0], a[1]), max(a[2], a[3])) - 0.12;
+    float b[4], bsum = 0.0001;
+    for (int i = 0; i < 4; i++) { b[i] = max(a[i] - amax, 0.0); bsum += b[i]; }
+    float3 col = 0.0; float rough = 0.0, height = 0.0, k[4];
+    for (int i = 0; i < 4; i++) { k[i] = b[i] / bsum; col += c[i] * tint[i] * k[i]; rough += rh[i].x * k[i]; height += rh[i].y * k[i]; }
+    // steep faces: rock projected sideways
+    float3 fnw = normalize(cross(dfdx(wp), dfdy(wp)));
+    float steep = smoothstep(0.55, 0.25, abs(fnw.y));
+    float bx = abs(fnw.x) / (abs(fnw.x) + abs(fnw.z) + 0.001);
+    if (steep > 0.0) {
+        float2 s0 = wp.yx / tile[3] * float2(1, -1), s1 = wp.yz / tile[3] * float2(1, -1);
+        gradient2d g0(dfdx(wp.yx) * float2(1, -1) / tile[3], dfdy(wp.yx) * float2(1, -1) / tile[3]);
+        gradient2d g1(dfdx(wp.yz) * float2(1, -1) / tile[3], dfdy(wp.yz) * float2(1, -1) / tile[3]);
+        float3 sideC = mix(T[T_ROCK].sample(sr, s0, g0).rgb, T[T_ROCK].sample(sr, s1, g1).rgb, bx) * tint[3];
+        float4 sideH = mix(T[T_ROCK_RH].sample(sr, s0, g0), T[T_ROCK_RH].sample(sr, s1, g1), bx);
+        col = mix(col, sideC, steep); rough = mix(rough, sideH.x, steep); height = mix(height, sideH.y, steep);
+    }
+    // large-scale variation, drier grass in patches
+    float macro = smoothstep(0.15, 0.85, texF(T[T_WEATHER], sr, wp.xz / 45.0).x);
+    col *= mix(0.82, 1.12, macro);
+    col = mix(col, col * float3(1.18, 1.06, 0.78), k[0] * smoothstep(0.45, 0.8, macro) * 0.7);
+    // mud in hollows (fresh crater mud comes with the physics, 12.4)
+    float mud = hollow * (k[1] + k[0] * 0.3) * 0.7;
+    col = mix(col, col * float3(0.64, 0.6, 0.55), mud);
+    rough = mix(rough, 0.48, mud * 0.85);
+    Surface o;
+    o.albedo = col * in.col.w;                                   // AO baked in Blender (vertex alpha)
+    o.rough = clamp(rough, 0.35, 1.0);
+    o.metal = 0.0;
+    // puddles: where the mud is deep and the detail low, and patches of standing water on flat dirt
+    float wet = F.lmGain.w;
+    float pudPatch = smoothstep(0.58, 0.74, noise3(float3(wp.xz * 0.32, 5.0)) * 0.5 + 0.5) * (k[1] + k[0] * 0.4);
+    float pud = max(smoothstep(0.15, 0.42, mud - height * 0.3), pudPatch) * wet * smoothstep(0.85, 0.97, Nw.y) * (1.0 - k[0] * 0.9);
+    float rip = pud > 0.0 ? ripples(wp, F.camPos.w, wet) : 0.0;
+    o.n = bumpFrom(mix(height * 0.7 * (1.0 - mud * 0.7), rip * 0.021, pud), 1.0, wp, Nw);
+    float wk = 0.6 * (1.0 - k[0] * 0.8);
+    float wv = wet * mix(0.6, 1.0, saturate(Nw.y)) * wk, st = streaksAt(wp, Nw, wet);
+    o.albedo *= mix(1.0, 0.6, wv) * (1.0 - st * 0.15);
+    o.rough = mix(o.rough, 0.12, clamp(wv * 0.8 + st * 0.15, 0.0, 0.95));
+    o.albedo *= mix(1.0, 0.4, pud);
+    o.rough = mix(o.rough, 0.03, pud);
+    o.emissive = 0.0;
+    return o;
+}
+
+// ---------------- bronze braziers and coals (v11 Phase 5.2) ----------------
+static Surface bronze(VOut in, constant Frame& F) {
+    float ao = in.col.x, soot = in.col.y; float3 p = in.pl;
+    float n1 = noise3(p * 14.0) * 0.5 + 0.5, n2 = noise3(p * 55.0) * 0.5 + 0.5;
+    float verd = saturate(smoothstep(0.52, 0.74, n1) * 0.75 + (1.0 - ao) * 1.6) * (1.0 - soot);
+    float3 br = mix(float3(0.46, 0.29, 0.12), float3(0.62, 0.43, 0.19), n2);
+    float3 c = mix(mix(br, float3(0.15, 0.33, 0.27), verd), float3(0.022, 0.02, 0.018), soot);
+    Surface o;
+    o.albedo = c * (ao * 0.7 + 0.3);
+    float dull = max(verd, soot);
+    o.metal = (1.0 - dull) * 0.95;
+    o.rough = mix(0.3, 0.85, dull) + n2 * 0.1;
+    o.n = bumpFrom(n1 * 0.5 + n2 * 0.3, 0.25, in.pw, normalize(in.nw));
+    o.emissive = 0.0;
+    return o;
+}
+static Surface coals(VOut in, constant Frame& F) {
+    float3 p = in.pl;
+    float crack = smoothstep(0.35, 0.6, worley3(p * 11.0));
+    float pulse = noise3(p * 4.0 + float3(0.0, F.camPos.w * 0.7, 0.0)) * 0.5 + 0.5;
+    float glow = (crack * 0.85 + pulse * 0.3) * 1.0;             // fire signal 1 (the flicker comes with the fire, 12.5)
+    Surface o;
+    o.albedo = float3(0.03, 0.025, 0.022); o.rough = 0.95; o.metal = 0.0; o.n = normalize(in.nw);
+    o.emissive = mix(float3(0.9, 0.12, 0.02), float3(1.0, 0.45, 0.08), saturate(glow)) * glow * 4.0;
+    return o;
+}
+
+fragment float4 fs_scene(VOut in [[stage_in]], constant Frame& F [[buffer(1)]], constant Draw& D [[buffer(2)]],
+                         array<texture2d<float>, T_COUNT> T [[texture(0)]],
+                         sampler sRep [[sampler(0)]], sampler sClamp [[sampler(1)]]) {
+    Surface s;
+    float3 baked = 0.0;
+    if (D.kind == K_TEMPLE) {
+        s = granite(in, F, D, T, sRep, sClamp);
+        float2 u = in.uv;
+        float3 cool = lmDecode(T[T_LM_MOON].sample(sClamp, u).rgb, F.lmK[0]) * F.lmu.x + lmDecode(T[T_LM_SKY].sample(sClamp, u).rgb, F.lmK[1]) * F.lmu.y;
+        float3 warm = lmDecode(T[T_LM_BL].sample(sClamp, u).rgb, F.lmK[2]) * F.lmu.z + lmDecode(T[T_LM_BR].sample(sClamp, u).rgb, F.lmK[3]) * F.lmu.w;
+        baked = cool * F.lmGain.x + warm * F.lmGain.y;
+    } else if (D.kind == K_LOOSE) {
+        s = granite(in, F, D, T, sRep, sClamp);
+        baked = terrainLight(in.pw, F, T[T_LM_COOL], T[T_LM_BRAZ], sClamp) * 0.5;
+    } else if (D.kind == K_TERRAIN) {
+        s = ground(in, F, T, sRep, sClamp);
+        baked = terrainLight(in.pw, F, T[T_LM_COOL], T[T_LM_BRAZ], sClamp);
+    } else if (D.kind == K_COALS) {
+        s = coals(in, F);
+    } else {
+        s = bronze(in, F);
+    }
+    // Real-time lights so far: the hemisphere light (diffuse only, as in three.js). Brazier lights, moon: 12.5.
+    float3 hemi = mix(F.hemiGround.rgb, F.hemiSky.rgb, s.n.y * 0.5 + 0.5) * M_1_PI_F;
+    float3 diffuse = s.albedo * (1.0 - s.metal);
+    float3 c = s.albedo * baked + diffuse * hemi + s.emissive;
     float d = distance(in.pw, F.camPos.xyz) * F.fog.w;
-    float fogT = exp(-d * d);
-    return float4(mix(F.fog.rgb, c, fogT), 1.0);
+    return float4(mix(F.fog.rgb, c, exp(-d * d)), 1.0);
 }
 
 // ---- tone mapping: three.js ACESFilmicToneMapping, then sRGB by the target format ----
