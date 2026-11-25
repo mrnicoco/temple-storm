@@ -49,6 +49,7 @@ Work proceeds one plan step at a time. Each validated step is a commit tagged `v
 | `v06-lightning` | Lightning that forms like the real thing (stepped leader, return stroke, restrikes) and strikes the temple: chips, sparks, steam and a lasting Lichtenberg burn. |
 | `v07-atmosphere` | Volumetric fog lit by the fires and the lightning (froxels), rain at every distance that splashes where it lands, wet stone, puddles with reflections. |
 | `v08-fracture` | Boulders that break into pieces of themselves, from real contact forces, with continuous motion, fresh broken faces and a second rupture; debris stays until Reset. |
+| `v09-impacts-grass` | A storm-blown prairie that matches the ground and is flattened by rolling boulders; the temple stands and keeps the scars of every impact. |
 
 ## Controls
 

@@ -1,0 +1,5 @@
+{
+  "version": "v08-fracture",
+  "low_angle_shot": {"camera": [-15, 0.7, 13], "target": [-5, 1.6, 2], "fps": 47.8},
+  "wide_fps": 45.0
+}
