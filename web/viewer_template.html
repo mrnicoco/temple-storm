@@ -97,7 +97,7 @@ import { Fn, If, uniform, float, int, vec2, vec3, vec4, ivec2, uv, time, attribu
   positionLocal, positionView, normalize, mix, smoothstep, saturate, exp, pow, dot, floor, oneMinus, select, sin, fract,
   textureLoad, pass, renderOutput, convertToTexture, screenUV, mx_fractal_noise_float, cameraViewMatrix, varying,
   texture, triplanarTextures, bumpMap, lights as lightsOf, exp2, normalMap, vertexColor, normalLocal, abs, length, mx_noise_float, mx_worley_noise_float, normalView, positionWorld, normalWorld, cameraPosition,
-  atan, viewportSharedTexture,
+  atan, viewportSharedTexture, fog,
   clamp as tclamp, max as tmax, min as tmin } from 'three/tsl';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { softParticles } from 'three/addons/tsl/utils/SoftParticles.js';
@@ -387,6 +387,18 @@ try {
   const FOG = new THREE.Color('#1c2430');
   scene.fog = new THREE.FogExp2(FOG.clone(), 0.017);
   scene.background = FOG.clone();
+  // Height fog (Phase 7): density dens * exp(-fall * (y - base)), integrated exactly along each view ray, plus a thin
+  // uniform veil (far rain). Mist pools in the plaza and the gully; the hill emerges. ?fogd= ?fogf= ?fogv= to try values.
+  const HFOG = { dens: uniform(+(PARAMS.get('fogd') ?? 0.025)), fall: uniform(+(PARAMS.get('fogf') ?? 0.3)), base: uniform(0.0),
+                 veil: uniform(+(PARAMS.get('fogv') ?? 0.004)), color: uniform(FOG.clone()) };
+  const heightFogFactor = Fn(() => {
+    const d = positionWorld.sub(cameraPosition), dist = d.length().max(0.001), rdy = d.y.div(dist);
+    const a = HFOG.dens.mul(HFOG.fall.negate().mul(cameraPosition.y.sub(HFOG.base)).exp());
+    const k = HFOG.fall.mul(rdy);
+    const integ = k.abs().lessThan(0.001).select(a.mul(dist), a.mul(oneMinus(k.negate().mul(dist).exp())).div(k));
+    return oneMinus(integ.add(HFOG.veil.mul(dist)).negate().exp());
+  })();
+  scene.fogNode = fog(HFOG.color, heightFogFactor);
 
   const camera = new THREE.PerspectiveCamera(38, innerWidth / innerHeight, 0.1, 700);
   const controls = new OrbitControls(camera, renderer.domElement);
@@ -1596,7 +1608,7 @@ try {
     }
     mistTimer -= dt; if (mistTimer <= 0) { spawnMist(); mistTimer = 0.9; }
     const light = 1 + flash * 1.4;
-    simClock += dt; P_dt.value = dt; P_wind.value.copy(wind); P_fog.value = scene.fog.density;
+    HFOG.color.value.copy(scene.fog.color); simClock += dt; P_dt.value = dt; P_wind.value.copy(wind); P_fog.value = scene.fog.density;
     for (const s of particleSystems) { if (s.lit) s.uLight.value = light; s.flush(renderer); }
     if (DEMO && introT < 0 && DEMO_MODE === 'impact') { demoTimer -= dt; if (demoTimer <= 0) { releaseBoulders(3, -52, -46); demoTimer = 9; } }
     if (demoDrift) { const s = Math.sin(time * 0.22); camera.position.set(DRIFT.p[0] + s * DRIFT.d[0], DRIFT.p[1] + s * DRIFT.d[1], DRIFT.p[2] + s * DRIFT.d[2]); controls.target.set(...DRIFT.t); camera.lookAt(controls.target); }
