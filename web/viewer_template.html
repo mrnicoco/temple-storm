@@ -96,7 +96,7 @@ import * as THREE from 'three/webgpu';
 import { Fn, If, uniform, float, int, vec2, vec3, vec4, ivec2, uv, time, attribute, storage, instancedArray, instanceIndex,
   positionLocal, positionView, normalize, mix, smoothstep, saturate, exp, pow, dot, floor, oneMinus, select, sin, fract,
   textureLoad, pass, renderOutput, convertToTexture, screenUV, mx_fractal_noise_float, cameraViewMatrix, varying,
-  texture, triplanarTextures, bumpMap, lights as lightsOf, exp2, normalMap, vertexColor, normalLocal, abs, length, mx_noise_float, normalView, positionWorld, normalWorld, cameraPosition,
+  texture, triplanarTextures, bumpMap, lights as lightsOf, exp2, normalMap, vertexColor, normalLocal, abs, length, mx_noise_float, mx_worley_noise_float, normalView, positionWorld, normalWorld, cameraPosition,
   clamp as tclamp, max as tmax, min as tmin } from 'three/tsl';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { softParticles } from 'three/addons/tsl/utils/SoftParticles.js';
@@ -613,6 +613,10 @@ try {
   const pk = texture(lmTex.terrain_braziers, tuv), mb = LM_META.lm_terrain_braziers;
   const coolT = lmDecode(texture(lmTex.terrain_cool, tuv).xyz, LM_META.lm_terrain_cool).mul(LMU_COOL_T);
   const groundMatLM = groundMaterial({ packed: pk });
+  // Soft shelter under each brazier's bowl (30 cm to 1.5 m), on both ground materials.
+  const footD = positionWorld.xz.sub(vec2(-4.2, 9.2)).length().min(positionWorld.xz.sub(vec2(4.2, 9.2)).length());
+  const BRAZIER_FOOT = oneMinus(oneMinus(smoothstep(0.3, 1.5, footD)).mul(0.6));
+  for (const gm of [groundMat, groundMatLM]) gm.colorNode = gm.colorNode.mul(BRAZIER_FOOT);
   groundMatLM.emissiveNode = groundMatLM.colorNode.mul(coolT.mul(LM_COOL)
     .add(vec3(...mb.tint).mul(lmDecode(pk.x, mb).mul(LMU.brazierL).add(lmDecode(pk.y, mb).mul(LMU.brazierR))).mul(LM_WARM)));
   // Dynamic objects (boulders, fragments, loose stones): the light coming up from the ground beneath them, read from the
@@ -640,6 +644,7 @@ try {
   gltf.scene.updateMatrixWorld(true);
   const meshes = []; gltf.scene.traverse(o => { if (o.isMesh) meshes.push(o); });
   let terrain = null; const pieces = [], boulderTemplates = [], cliffMeshes = [];
+  const brazierMeshes = [];
   for (const m of meshes) {
     if (m.name.startsWith('Boulder_')) {             // limestone boulder library (Blender): templates, not scene pieces
       if (!m.geometry.attributes.normal) m.geometry.computeVertexNormals();
@@ -652,6 +657,7 @@ try {
     m.castShadow = true; m.receiveShadow = true;
     if (m.name.startsWith('Cliff_')) { m.material = cliffMat; cliffMeshes.push(m); continue; }   // limestone cliffs (Phase 3): static, trimesh colliders
     if (m.name.startsWith('Terrain')) { terrain = m; continue; }
+    if (m.name.startsWith('Brazier_')) { brazierMeshes.push(m); continue; }   // Phase 5.2: bronze braziers, set up below
     // Phase 4: the temple is static (baked light); only fallen drums and loose stones stay dynamic
     const loose = m.name.startsWith('Drum_Fallen') || m.name.startsWith('Block_Stone');
     const kind = !loose ? 'static' : m.name.startsWith('Drum') ? 'drum' : 'block';
@@ -743,25 +749,45 @@ try {
   rainMat.colorNode = vec3(0.55, 0.62, 0.75).mul(rainU.flash.mul(4.0).add(1.0));
   const rain = new THREE.LineSegments(rainGeo, rainMat); rain.frustumCulled = false; rain.renderOrder = 4; scene.add(rain);
 
-  // ---------------- braziers ----------------
-  const braziers = [];
-  const metal = new THREE.MeshStandardMaterial({ color: '#2b241f', roughness: 0.55, metalness: 0.7 });
-  for (const x of [-4.2, 4.2]) {
-    const z = 9.2, y = heightAt(x, z), g = new THREE.Group();
-    const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.32, 0.42, 20, 1, true), metal); bowl.position.y = 1.25;
-    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.62, 0.05, 8, 24), metal); rim.rotation.x = Math.PI / 2; rim.position.y = 1.46;
-    const coal = new THREE.Mesh(new THREE.CircleGeometry(0.58, 20), new THREE.MeshBasicMaterial({ color: new THREE.Color(3, 0.9, 0.2) })); coal.rotation.x = -Math.PI / 2; coal.position.y = 1.36;
-    g.add(bowl, rim, coal);
-    for (let k = 0; k < 3; k++) { const a = k * 2.094, leg = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.05, 1.2, 6), metal);
-      leg.position.set(Math.cos(a) * 0.32, 0.55, Math.sin(a) * 0.32); leg.rotation.set(Math.sin(a) * 0.25, 0, -Math.cos(a) * 0.25); g.add(leg); }
-    g.traverse(o => { if (o.isMesh) o.castShadow = true; });
-    bowl.castShadow = rim.castShadow = coal.castShadow = false;   // the flames overflow the bowl: no hard black disc at its foot; the legs keep their shadows
-    g.position.set(x, y, z); scene.add(g);
+  // ---------------- braziers (Phase 5.2): antique bronze, modelled in Blender (scene/brazier.py) ----------------
+  // Colour attribute (BrMask): R = baked AO, G = soot (inside of the bowl, over the lip), B = part.
+  function bronzeMaterial() {
+    const m = new THREE.MeshStandardNodeMaterial();
+    const vc = vertexColor(), ao = vc.x, soot = vc.y, p = positionLocal;
+    const n1 = mx_noise_float(p.mul(14.0)).mul(0.5).add(0.5), n2 = mx_noise_float(p.mul(55.0)).mul(0.5).add(0.5);
+    const verd = smoothstep(0.52, 0.74, n1).mul(0.75).add(oneMinus(ao).mul(1.6)).clamp(0.0, 1.0).mul(oneMinus(soot));   // verdigris in hollows
+    const bronze = mix(vec3(0.46, 0.29, 0.12), vec3(0.62, 0.43, 0.19), n2);
+    const c = mix(mix(bronze, vec3(0.15, 0.33, 0.27), verd), vec3(0.022, 0.02, 0.018), soot);
+    m.colorNode = c.mul(ao.mul(0.7).add(0.3));
+    const dull = verd.max(soot);
+    m.metalnessNode = oneMinus(dull).mul(0.95);
+    m.roughnessNode = mix(float(0.3), float(0.85), dull).add(n2.mul(0.1));
+    m.normalNode = bumpFrom(n1.mul(0.5).add(n2.mul(0.3)), 0.25);                            // fine pitting
+    return m;
+  }
+  function coalsMaterial(u) {                    // dark lumps, glowing cracks, scaled by the brazier's fire signal
+    const m = new THREE.MeshStandardNodeMaterial({ roughness: 0.95, metalness: 0 });
+    const p = positionLocal;
+    const crack = smoothstep(0.35, 0.6, mx_worley_noise_float(p.mul(11.0)));
+    const pulse = mx_noise_float(p.mul(4.0).add(vec3(0, time.mul(0.7), 0))).mul(0.5).add(0.5);
+    const glow = crack.mul(0.85).add(pulse.mul(0.3)).mul(u);
+    m.colorNode = vec3(0.03, 0.025, 0.022);
+    m.emissiveNode = mix(vec3(0.9, 0.12, 0.02), vec3(1.0, 0.45, 0.08), glow.clamp(0.0, 1.0)).mul(glow.mul(4.0));
+    return m;
+  }
+  const braziers = [], bronzeMat = bronzeMaterial();
+  for (const side of ['L', 'R']) {
+    const parts = Object.fromEntries(brazierMeshes.filter(m => m.name.startsWith('Brazier_' + side + '_')).map(m => [m.name.split('_')[2], m]));
+    const x = parts.Bowl.position.x, z = parts.Bowl.position.z, y = parts.Bowl.position.y;   // stands on the sculpted terrain
+    const coalU = uniform(1.0), coalMat = coalsMaterial(coalU);
+    // Only the stand casts a hard shadow: a point light cannot render the soft shadow of a bowl full of flames; the ground
+    // shader darkens the brazier's foot softly instead (BRAZIER_FOOT).
+    for (const [k, m] of Object.entries(parts)) { m.material = k === 'Coals' ? coalMat : bronzeMat; m.castShadow = k === 'Stand'; m.receiveShadow = true; }
     const light = new THREE.PointLight('#ff8a3c', 28, 0, 2); light.position.set(x, y + 2.1, z); scene.add(light);
     if (PARAMS.get('bshadow') !== '0') {                                          // Phase 5: both braziers cast shadows (512 px per cube face)
-      light.castShadow = true; light.shadow.mapSize.set(512, 512); light.shadow.bias = -0.002;
+      light.castShadow = true; light.shadow.mapSize.set(512, 512); light.shadow.bias = -0.002; light.shadow.radius = 4;   // softened
       light.shadow.camera.near = 0.2; light.shadow.camera.far = 30; }
-    braziers.push({ x, y: y + 1.38, z, light, coal, lightBase: light.position.clone(), seed: Math.random() * 100, flare: 0, fl: 1 });
+    braziers.push({ x, y: y + 1.38, z, light, coalU, lightBase: light.position.clone(), seed: Math.random() * 100, flare: 0, fl: 1 });
   }
   let braziersOn = true;
   // ---------------- living fire (Phase 5): one signal per brazier drives its light (intensity, colour, position), flames,
@@ -1319,8 +1345,8 @@ try {
         b.light.position.set(b.lightBase.x + (vnoise3(time * 2.3, b.seed, 5) - 0.5) * 0.12, b.lightBase.y + b.flare * 0.25,
           b.lightBase.z + (vnoise3(time * 2.3, b.seed, 6) - 0.5) * 0.12);
       } else { b.light.color.copy(COL_V04); b.light.position.copy(b.lightBase); }
-      if (!braziersOn) { b.coal.material.color.setRGB(0.3, 0.06, 0.01); continue; }
-      b.coal.material.color.setRGB(3 * fl, 0.9 * fl, 0.2 * fl);                     // coals glow with the fire
+      if (!braziersOn) { b.coalU.value = 0.06; continue; }                            // embers barely glowing
+      b.coalU.value = fl;                                                             // coals glow with the fire
       for (let i = 0, nf = Math.max(1, Math.round((DENS > 1 ? 10 : 4) * (livingFire ? fl : 1))); i < nf; i++) {
         const k = rand(0.6, 1.3) * (livingFire ? 0.75 + 0.25 * fl : 1);
         fire.emit(b.x + rand(-0.28, 0.28), b.y, b.z + rand(-0.28, 0.28), rand(-0.2, 0.2), rand(1.2, 2.4), rand(-0.2, 0.2), rand(0.35, 0.7), rand(0.45, 0.75), 0.08, 2.3 * k, 0.8 * k, 0.18 * k, 0.5);
