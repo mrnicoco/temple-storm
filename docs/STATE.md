@@ -7,8 +7,8 @@ Short, living status of the project. Update it every time a phase starts or clos
 | | |
 |---|---|
 | Latest validated version | `v04-baked-light` (tag), folder `~/blender_bake_demo/temple_storm/v04_baked_light/` |
-| Phase in progress | None |
-| Next phase | Phase 5 — Real-time lights and shadows (`v05`) |
+| Phase in progress | Phase 5 — Living lights (`v05-living-lights`), branch `phase/05-living-lights` |
+| Next phase | Phase 5 — Living lights (`v05-living-lights`) |
 | Open decisions for the next phase | To be asked at the start of Phase 5 |
 | Public site | https://temple-storm.pages.dev (Cloudflare Pages project `temple-storm`, deployed from `site/` by `.github/workflows/deploy.yml`) |
 
