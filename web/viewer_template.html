@@ -75,7 +75,7 @@ body.free #hint{opacity:1}
     <button class="b" id="bStrike">Lightning<kbd>L</kbd></button>
     <button class="b" id="bReset">Reset ruins<kbd>R</kbd></button>
     <button class="b" id="bTemple" style="grid-column:1/-1">Strike the temple<kbd>T</kbd></button>
-    <button class="b" id="bStone">Living fire (v05)<kbd>C</kbd></button>
+    <button class="b" id="bStone">Real lightning (v06)<kbd>C</kbd></button>
     <button class="b" id="bDensity">Dense particles<kbd>D</kbd></button>
     <button class="b" id="bPerf">Stats<kbd>P</kbd></button>
     <button class="b" id="bReplay" style="grid-column:1/-1">Replay flythrough</button>
@@ -105,11 +105,12 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { mergeVertices, mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { DecalGeometry } from 'three/addons/geometries/DecalGeometry.js';
 import * as RAPIER_NS from 'rapier';
 const RAPIER = RAPIER_NS.default ?? RAPIER_NS;
 const PARAMS = new URLSearchParams(location.search);
 const DEMO = PARAMS.has('demo');
-const DEMO_MODE = PARAMS.get('demo') || 'brazier';            // ?demo (stone close-up) or ?demo=impact
+const DEMO_MODE = PARAMS.get('demo') || 'strike';            // ?demo (stone close-up) or ?demo=impact
 
 // Where the scene and textures live when they are not embedded: '../build/' in development; a version folder's
 // build (tools/build_version.py) sets it to 'assets/' (from v04, each file under the 25 MiB per-file limit).
@@ -1092,22 +1093,145 @@ try {
       boltSegs(m, e, disp * 0.5, depth - 2, out);
     }
   }
-  function triggerStrike(target = null) {
+  function triggerStrike(target = null, onReturn = null) {
     const ang = rand(0, 6.283), dist = rand(55, 140), x = target ? target.x : Math.cos(ang) * dist, z = target ? target.z : Math.sin(ang) * dist;
-    const top = new THREE.Vector3(x + rand(-25, 25), 170, z + rand(-25, 25)), bottom = target ? target.clone() : new THREE.Vector3(x, Math.abs(x) < T_HALF && Math.abs(z) < T_HALF ? heightAt(x, z) : 4, z);
-    const segs = []; boltSegs(top, bottom, 22, 8, segs);
-    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(segs, 3));
+    // v06: the channel starts lower (75 m), so the leader is seen growing
+    const top = new THREE.Vector3(x + rand(-25, 25), realLightning ? 75 : 170, z + rand(-25, 25)), bottom = target ? target.clone() : new THREE.Vector3(x, Math.abs(x) < T_HALF && Math.abs(z) < T_HALF ? heightAt(x, z) : 4, z);
     if (strike) { scene.remove(strike.mesh); strike.mesh.geometry.dispose(); }
-    const mesh = new THREE.LineSegments(g, boltMat); mesh.frustumCulled = false; mesh.renderOrder = 5; scene.add(mesh);
-    const pulses = [0]; for (let i = 0, n = 1 + (Math.random() * 3 | 0); i < n; i++) pulses.push(pulses[pulses.length - 1] + rand(0.06, 0.16));
-    strike = { t: 0, pulses, mesh, power: rand(0.7, 1.2) };
+    let mesh, pulses, tEnd = 0, mean = null;
+    if (realLightning) {                                                   // Phase 6: leader, then return stroke and restrikes
+      const ch = leaderChannel(top, bottom); tEnd = ch.tEnd; mean = ch.mean;
+      mesh = new THREE.Mesh(ch.geo, boltRibbonMat); mesh.frustumCulled = false; mesh.renderOrder = 5; scene.add(mesh);
+      pulses = [tEnd]; for (let i = 0, n = 2 + (Math.random() * 3 | 0); i < n; i++) pulses.push(pulses[pulses.length - 1] + rand(0.08, 0.28));
+    } else {
+      const segs = []; boltSegs(top, bottom, 22, 8, segs);
+      const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(segs, 3));
+      mesh = new THREE.LineSegments(g, boltMat); mesh.frustumCulled = false; mesh.renderOrder = 5; scene.add(mesh);
+      pulses = [0]; for (let i = 0, n = 1 + (Math.random() * 3 | 0); i < n; i++) pulses.push(pulses[pulses.length - 1] + rand(0.06, 0.16));
+    }
+    strike = { t: 0, pulses, mesh, power: rand(0.7, 1.2), real: realLightning, tEnd, onReturn, mean, bottom: bottom.clone() };
     skyU.flashDir.value.set(x, 45, z).normalize();
     const camD = camera.position.distanceTo(bottom);
-    pendingThunder.push(target ? { at: simTime + 0.02, a: 1, close: true } : { at: simTime + camD / 110 + rand(0.2, 0.6), a: clamp(70 / camD, 0.15, 0.6), close: camD < 45 });
+    pendingThunder.push(target ? { at: simTime + tEnd + 0.02, a: 1, close: true } : { at: simTime + tEnd + camD / 110 + rand(0.2, 0.6), a: clamp(70 / camD, 0.15, 0.6), close: camD < 45 });
   }
   const strikeLight = new THREE.PointLight('#cfd8ff', 0, 0, 2); scene.add(strikeLight);
   let strikeGlow = 0;
-  function strikeTemple() {
+
+  // ---------------- realistic lightning (Phase 6) ----------------
+  // A stepped leader grows down in steps (branching, faint), then the return stroke and 2-4 restrikes flare the main channel.
+  // Drawn as camera-facing ribbons (white-hot core, bluish halo); the flash lights the scene from the channel's direction.
+  let realLightning = true;                                            // C: v05 lightning
+  const BU = { t: uniform(0), stroke: uniform(0), lead: uniform(1) };
+  const boltRibbonMat = (() => {
+    const m = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, fog: false });
+    const a = attribute('pA', 'vec3'), b = attribute('pB', 'vec3'), side = attribute('side', 'float'), along = attribute('along', 'float');
+    const ta = attribute('tA', 'float'), w = attribute('wid', 'float');
+    const pos = mix(a, b, along), dir = b.sub(a).normalize(), toCam = cameraPosition.sub(pos).normalize();
+    const width = w.mul(0.11).add(cameraPosition.sub(pos).length().mul(0.0011));     // a thin channel, a minimum width on screen
+    m.positionNode = pos.add(dir.cross(toCam).normalize().mul(side).mul(width));
+    const s = varying(side), core = exp(s.mul(s).mul(-28.0)), halo = exp(s.mul(s).mul(-2.5));
+    const seen = BU.t.greaterThanEqual(ta).select(1.0, 0.0), main = w.greaterThan(0.9).select(1.0, 0.0);
+    const tip = exp(BU.t.sub(ta).mul(-35.0));                                     // the newest steps glow brightest
+    const leader = BU.lead.mul(w.mul(0.2).add(tip.mul(1.1)));                   // faint leader, bright newest steps
+    const strokeI = BU.stroke.mul(mix(float(0.18), float(1.0), main));
+    const I = seen.mul(leader.add(strokeI));
+    m.colorNode = vec3(1.0, 0.98, 1.0).mul(core).mul(2.2).add(vec3(0.45, 0.58, 1.0).mul(halo).mul(0.9)).mul(I);
+    return m;
+  })();
+  function leaderChannel(top, bottom) {
+    const segs = [];
+    const push = (a, b, tt, w) => {                                    // each step is tortuous: three jittered sub-segments
+      const len = a.distanceTo(b); let p0 = a;
+      for (let k = 1; k <= 3; k++) {
+        const q = k === 3 ? b.clone() : a.clone().lerp(b, k / 3).add(_v.set(rand(-1, 1), rand(-1, 1), rand(-1, 1)).multiplyScalar(len * 0.12));
+        segs.push({ a: p0, b: q, t: tt, w }); p0 = q;
+      }
+    };
+    let p = top.clone(), t = 0; const total = top.distanceTo(bottom), stepT = 0.2 * 3.2 / total;   // ~0.2 s to reach the ground
+    const branch = (p0, d0, t0, gen) => {
+      let q0 = p0.clone(), d = d0.clone(), tt = t0;
+      for (let i = 0, n = Math.round(rand(3, 9) / gen); i < n; i++) {
+        d.multiplyScalar(0.6).add(_v.set(rand(-1, 1), rand(-0.6, 0.2), rand(-1, 1)).normalize().multiplyScalar(0.7)).normalize();
+        if (d.y > -0.15) { d.y = -0.3; d.normalize(); }
+        const q = q0.clone().addScaledVector(d, rand(1.5, 3.5) / gen); tt += stepT * rand(0.8, 1.6);
+        push(q0, q, tt, 0.55 / gen); if (gen < 3 && Math.random() < 0.18) branch(q, d, tt, gen + 1); q0 = q;
+      }
+    };
+    while (p.distanceTo(bottom) > 3.5) {
+      const toT = bottom.clone().sub(p).normalize();
+      const d = toT.multiplyScalar(0.78).add(_v.set(rand(-1, 1), rand(-0.3, 0.3), rand(-1, 1)).normalize().multiplyScalar(0.55)).normalize();
+      const q = p.clone().addScaledVector(d, Math.min(rand(2, 4.5), p.distanceTo(bottom))); t += stepT * rand(0.6, 1.4);
+      push(p, q, t, 1); if (Math.random() < 0.22) branch(q, d, t, 1); p = q;
+    }
+    t += stepT; push(p, bottom.clone(), t, 1);
+    // Fast high up, slow near the ground (where it is seen): appearance times remapped by x^2.6 over 0.25 s.
+    const tLin = t; for (const s of segs) s.t = 0.25 * Math.pow(s.t / tLin, 2.6); t = 0.25;
+    const n = segs.length, A = new Float32Array(n * 12), B = new Float32Array(n * 12), S = new Float32Array(n * 4), L = new Float32Array(n * 4), T = new Float32Array(n * 4), W = new Float32Array(n * 4), idx = [];
+    segs.forEach((s, i) => { for (let k = 0; k < 4; k++) { A.set([s.a.x, s.a.y, s.a.z], (i * 4 + k) * 3); B.set([s.b.x, s.b.y, s.b.z], (i * 4 + k) * 3);
+      S[i * 4 + k] = k % 2 ? 1 : -1; L[i * 4 + k] = k < 2 ? 0 : 1; T[i * 4 + k] = s.t; W[i * 4 + k] = s.w; }
+      idx.push(i * 4, i * 4 + 1, i * 4 + 3, i * 4, i * 4 + 3, i * 4 + 2); });
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(A, 3)); g.setAttribute('pA', new THREE.BufferAttribute(A, 3)); g.setAttribute('pB', new THREE.BufferAttribute(B, 3));
+    g.setAttribute('side', new THREE.BufferAttribute(S, 1)); g.setAttribute('along', new THREE.BufferAttribute(L, 1)); g.setAttribute('tA', new THREE.BufferAttribute(T, 1)); g.setAttribute('wid', new THREE.BufferAttribute(W, 1));
+    g.setIndex(idx);
+    const mean = segs.filter(s => s.w === 1).reduce((m, s) => m.add(s.a.clone().sub(s.b)), new THREE.Vector3()).normalize();   // ground -> cloud
+    return { geo: g, tEnd: t, mean };
+  }
+
+  // Scorch decals (Phase 6): Lichtenberg-like burn on the struck stone, white-hot first, then black; kept until Reset.
+  const scorches = [];
+  function scorchMaterial(hotU) {
+    const m = new THREE.MeshStandardNodeMaterial({ transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, roughness: 0.95 });
+    const q = uv().sub(0.5).mul(2.0), r = q.length();
+    const rid = oneMinus(mx_noise_float(vec3(q.mul(5.0), 1.0)).abs()).pow(7.0).add(oneMinus(mx_noise_float(vec3(q.mul(11.0), 4.0)).abs()).pow(9.0).mul(0.6));
+    const blot = oneMinus(smoothstep(0.0, 0.45, r));
+    const a = blot.add(rid.mul(oneMinus(smoothstep(0.2, 1.0, r)))).clamp(0.0, 1.0);
+    m.colorNode = vec3(0.035, 0.03, 0.026);
+    m.opacityNode = a.mul(0.92);
+    m.emissiveNode = mix(vec3(1.0, 0.35, 0.05), vec3(1.0, 0.85, 0.6), hotU).mul(hotU.mul(hotU).mul(6.0)).mul(a);
+    return m;
+  }
+  function addScorch(pt, meshes = null) {   // meshes: the struck pieces (few triangles), else the merged cells around pt
+    const target = meshes || staticMergedRef.meshes.map(m => { if (!m.geometry.boundingBox) m.geometry.computeBoundingBox(); return m; })
+      .filter(m => m.geometry.boundingBox.clone().expandByScalar(0.5).containsPoint(pt));
+    const hotU = uniform(1.0), mat = scorchMaterial(hotU), parts = [];
+    for (const m of target) for (const [rot, size] of [[new THREE.Euler(-Math.PI / 2, 0, rand(0, 6.28)), new THREE.Vector3(1.6, 1.6, 1.4)],
+                                                     [new THREE.Euler(0, rand(0, 6.28), 0), new THREE.Vector3(1.4, 1.0, 1.6)]]) {   // compact: capital and top of the drum, not its base
+      const c = pt.clone(); if (rot.x === 0) c.y -= 0.3;
+      const d = new THREE.Mesh(new DecalGeometry(m, c, rot, size), mat); d.renderOrder = 2; d.receiveShadow = true; scene.add(d); parts.push(d);
+    }
+    scorches.push({ hotU, parts, age: 0 });
+    while (scorches.length > 20) { const o = scorches.shift(); for (const d of o.parts) { scene.remove(d); d.geometry.dispose(); } }   // cap: the oldest burn goes
+  }
+  function clearScorches() { for (const s of scorches) for (const d of s.parts) { scene.remove(d); d.geometry.dispose(); } scorches.length = 0; }
+  function impactBurst(pt, meshes = null) {                                          // at the return stroke: chips, hot sparks, steam, glow, scorch
+    for (let i = 0; i < 46 * Math.min(DENS, 3); i++) { const v = _v.set(rand(-1, 1), rand(0.1, 1.2), rand(-1, 1)).normalize().multiplyScalar(rand(2, 7));
+      const k = rand(0.85, 1.1); gravel.emit(pt.x, pt.y, pt.z, v.x, v.y, v.z, rand(1.2, 2.6), rand(0.025, 0.06), rand(0.02, 0.05), 0.48 * k, 0.45 * k, 0.41 * k, 1); }
+    for (let i = 0; i < 40; i++) { const v = _v.set(rand(-1, 1), rand(0.2, 1.3), rand(-1, 1)).normalize().multiplyScalar(rand(3, 9));
+      embers.emit(pt.x, pt.y, pt.z, v.x, v.y, v.z, rand(0.5, 1.5), 0.012, 0.005, 1, 1, 1, 1, 0, rand(0.8, 2.5)); }
+    for (let i = 0; i < 12; i++) smoke.emit(pt.x + rand(-0.3, 0.3), pt.y + rand(-0.4, 0.2), pt.z + rand(-0.3, 0.3), rand(-0.3, 0.3), rand(0.6, 1.4), rand(-0.3, 0.3),
+      rand(1.5, 3.5), 0.3, 1.4, i % 2 ? 0.5 : 0.16, i % 2 ? 0.5 : 0.14, i % 2 ? 0.52 : 0.12, 0.3);
+    dustBurst(pt.x, pt.y - 0.3, pt.z, 1.2, true);
+    strikeLight.position.copy(pt); strikeGlow = 1; shake(1.2, pt);
+    sfx.impact(1.5, camera.position.distanceTo(pt));
+    addScorch(pt, meshes);
+  }
+  let timeScale = 1, slowT = 0, templeTimer = DEMO && DEMO_MODE === 'strike' ? 2.5 : rand(14, 20);
+  function strikeTempleReal(demo = false) {
+    const caps = pieces.filter(p => p.mesh.name.startsWith('Block_Cap')).map(p => { const b = new THREE.Box3().setFromObject(p.mesh, true); return { p, top: b.max.y, c: b.getCenter(new THREE.Vector3()) }; })
+      .sort((a, b) => b.top - a.top);
+    if (!caps.length) { triggerStrike(); return; }
+    const pick = demo ? caps[0] : caps[Math.random() * Math.min(4, caps.length) | 0];     // the highest points attract the strike
+    const pt = new THREE.Vector3(pick.c.x, pick.top, pick.c.z);
+    const id = pick.p.mesh.name.slice(9, 11);                                       // Block_CapNN -> its column's drums Drum_CNN_*
+    const drums = pieces.filter(q => q.mesh.name.startsWith('Drum_C' + id + '_')).sort((a, b) => b.mesh.position.y - a.mesh.position.y);
+    const struck = [pick.p.mesh, ...(drums.length ? [drums[0].mesh] : [])];
+    for (const m of struck) m.updateMatrixWorld(true);
+    triggerStrike(pt, () => impactBurst(pt, struck));
+    if (demo) slowT = 2.2;                                             // T: slow motion x4 over the strike (real seconds)
+  }
+  function strikeTemple(demo = false) {
+    if (realLightning) { strikeTempleReal(demo); return; }
     const still = p => p.mesh.position.distanceTo(p.p0) < 0.3;
     const caps = pieces.filter(p => p.mesh.name.startsWith('Block_Cap') && still(p));
     const hit = caps.length ? caps[Math.random() * caps.length | 0]
@@ -1137,15 +1261,27 @@ try {
   }
   function updateLightning(dt) {
     nextStrike -= dt;
-    if (nextStrike <= 0) { if (introT < 0 && Math.random() < 0.2) strikeTemple(); else triggerStrike(); nextStrike = frequent ? rand(1.5, 4) : rand(5, 13); }
+    if (nextStrike <= 0) { if (!realLightning && introT < 0 && Math.random() < 0.2) strikeTemple(); else triggerStrike(); nextStrike = frequent ? rand(1.5, 4) : rand(5, 13); }
+    if (realLightning && introT < 0 && (templeTimer -= dt) <= 0 && !strike) {                  // the temple: every ~20 s (demo: T every 12 s)
+      const demoT = DEMO && DEMO_MODE === 'strike'; strikeTemple(demoT); templeTimer = demoT ? 12 : rand(17, 23); }
+    for (const s of scorches) { s.age += dt; s.hotU.value = Math.exp(-s.age * 1.4); }
     flash = 0;
     if (strike) {
       strike.t += dt;
       for (const p of strike.pulses) if (strike.t >= p) flash = Math.max(flash, Math.exp(-(strike.t - p) * 13) * strike.power);
-      boltMat.opacity = clamp(flash * 1.6, 0, 1); strike.mesh.visible = flash > 0.03;
-      if (strike.t > strike.pulses[strike.pulses.length - 1] + 0.7) { scene.remove(strike.mesh); strike.mesh.geometry.dispose(); strike = null; }
+      if (strike.real) {
+        BU.t.value = strike.t; BU.stroke.value = flash / strike.power; BU.lead.value = strike.t < strike.tEnd ? 1 : Math.exp(-(strike.t - strike.tEnd) * 30);
+        if (strike.t < strike.tEnd) flash = Math.max(flash, 0.05 * strike.power);           // faint glow while the leader grows
+        const last = strike.pulses[strike.pulses.length - 1];
+        if (strike.t > last) BU.stroke.value = Math.max(BU.stroke.value, 0.12 * Math.exp(-(strike.t - last) * 3));   // afterimage
+        strike.mesh.visible = true;
+        if (strike.onReturn && strike.t >= strike.tEnd) { strike.onReturn(); strike.onReturn = null; }
+        if (strike.mean) moon.position.copy(strike.mean).multiplyScalar(60);        // the flash comes from the channel's direction: sharp shadows away from it
+      } else { boltMat.opacity = clamp(flash * 1.6, 0, 1); strike.mesh.visible = flash > 0.03; }
+      if (strike.t > strike.pulses[strike.pulses.length - 1] + 0.9) { scene.remove(strike.mesh); strike.mesh.geometry.dispose(); strike = null;
+        moon.position.set(-42, 52, 22); }                                                   // the hidden moon's direction again
     }
-    strikeGlow *= Math.exp(-dt * 4); strikeLight.intensity = strikeGlow * 900;
+    strikeGlow *= Math.exp(-dt * 4); strikeLight.intensity = strikeGlow * (realLightning ? 250 : 900);   // v06: no white-out at the impact
     pendingThunder = pendingThunder.filter(th => { if (simTime >= th.at) { sfx.thunder(th.a, th.close); shakeAmp = Math.min(1.4, shakeAmp + th.a * 0.35); return false; } return true; });
   }
 
@@ -1240,7 +1376,7 @@ try {
     pixelRatio = hq ? Math.min(devicePixelRatio, 1.75) : 1; resize();
   };
   const release = () => releaseBoulders(rand(2, 4) | 0);
-  const reset = () => { buildWorld(); };
+  const reset = () => { clearScorches(); buildWorld(); };            // Phase 6: burns stay until Reset
   $('bRelease').onclick = release; $('bStrike').onclick = () => triggerStrike(); $('bReset').onclick = reset;
   $('bReplay').onclick = () => { buildWorld(); startIntro(); };
   $('bTemple').onclick = () => strikeTemple();
@@ -1288,13 +1424,19 @@ try {
     cmpEl.textContent = on ? 'After: living fire (v05)' : 'Before: simple flicker (v04)'; cmpEl.classList.add('show');
     clearTimeout(cmpTimer); cmpTimer = setTimeout(() => cmpEl.classList.remove('show'), 1800);
   }
-  $('bStone').onclick = () => setLivingFire(!livingFire);
+  function setRealLightning(on) {
+    realLightning = on;
+    $('bStone').textContent = ''; $('bStone').append(on ? 'Real lightning (v06)' : 'Simple lightning (v05)', Object.assign(document.createElement('kbd'), { textContent: 'C' }));
+    cmpEl.textContent = on ? 'After: real lightning (v06)' : 'Before: simple lightning (v05)'; cmpEl.classList.add('show');
+    clearTimeout(cmpTimer); cmpTimer = setTimeout(() => cmpEl.classList.remove('show'), 1800);
+  }
+  $('bStone').onclick = () => setRealLightning(!realLightning);
   $('bPerf').onclick = togglePerf;
   $('sound').onclick = () => { const on = sfx.toggle(); $('sound').textContent = on ? 'Sound on' : 'Sound off'; $('sound').classList.toggle('on', on); };
   addEventListener('keydown', e => {
     if (e.target.tagName === 'INPUT') return;
     const k = e.key.toLowerCase();
-    if (k === 'b') { if (DEMO && (DEMO_MODE === 'colonnade' || DEMO_MODE === 'brazier')) toggleBraziers(); else release(); } else if (k === 'l') triggerStrike(); else if (k === 'r') reset(); else if (k === 't') strikeTemple(); else if (k === 'c') setLivingFire(!livingFire); else if (k === 'k') setLightmaps(!lmOn); else if (k === 'd') setDensity(DENS > 1 ? 1 : 10); else if (k === 'p') togglePerf();
+    if (k === 'b') { if (DEMO && (DEMO_MODE === 'colonnade' || DEMO_MODE === 'brazier')) toggleBraziers(); else release(); } else if (k === 'l') triggerStrike(); else if (k === 'r') reset(); else if (k === 't') strikeTemple(true); else if (k === 'c') setRealLightning(!realLightning); else if (k === 'f') setLivingFire(!livingFire); else if (k === 'k') setLightmaps(!lmOn); else if (k === 'd') setDensity(DENS > 1 ? 1 : 10); else if (k === 'p') togglePerf();
     else if (k === 'escape' && introT >= 0) endIntro();
   });
   const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
@@ -1335,6 +1477,8 @@ try {
   { const warmRock = new THREE.Mesh(rockGeo(1), rockMat); warmRock.position.set(0, 0.1, 0); warmRock.scale.setScalar(0.25); scene.add(warmRock);   /* hidden inside the foundation, within the shadow camera */
     const warmChunk = new THREE.Mesh(rockGeo(1, true), chunkMat); warmChunk.position.set(1, 0.1, 0); warmChunk.scale.setScalar(0.25); scene.add(warmChunk);
     const warmBolt = new THREE.LineSegments(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute([0, -60, 0, 1, -60, 0], 3)), boltMat); scene.add(warmBolt);
+    const warmCh = leaderChannel(new THREE.Vector3(0, -50, 0), new THREE.Vector3(0, -60, 0)), warmRibbon = new THREE.Mesh(warmCh.geo, boltRibbonMat); warmRibbon.frustumCulled = false; scene.add(warmRibbon);   // Phase 6 materials
+    const warmScorch = new THREE.Mesh(new THREE.PlaneGeometry(0.1, 0.1), scorchMaterial(uniform(0.0))); warmScorch.position.set(0, -60, 0); warmScorch.frustumCulled = false; scene.add(warmScorch);
     camera.position.set(26, 12, 30); camera.lookAt(0, 2, 0);
     await renderer.compileAsync(scene, camera);
     pipeline.render();
@@ -1342,7 +1486,7 @@ try {
     staticMatLM.lightsNode = groundMatLM.lightsNode = lightsOf([moon, strikeLight, ...braziers.map(b => b.light)]);   // no flat hemisphere on baked surfaces
     setLightmaps(true); await renderer.compileAsync(scene, camera); pipeline.render();
     cmpEl.classList.remove('show');
-    scene.remove(warmRock, warmChunk, warmBolt); warmRock.geometry.dispose(); warmChunk.geometry.dispose(); warmBolt.geometry.dispose(); }
+    scene.remove(warmRock, warmChunk, warmBolt, warmRibbon, warmScorch); warmRock.geometry.dispose(); warmChunk.geometry.dispose(); warmBolt.geometry.dispose(); warmRibbon.geometry.dispose(); warmScorch.geometry.dispose(); }
 
   startIntro();
   let demoDrift = false, DRIFT = null;
@@ -1352,7 +1496,8 @@ try {
     else if (DEMO_MODE === 'stone') DRIFT = { p: [-6.4, 2.2, 9.8], t: [-5.4, 3.0, 4.6], d: [1.1, 0.15, -0.4] };
     else if (DEMO_MODE === 'ground') DRIFT = { p: [9, 1.9, -9], t: [-3, 4.5, -38], d: [3.0, 0.2, 1.0] };   // ground: low tracking shot
     else if (DEMO_MODE === 'colonnade') DRIFT = { p: [1.35, 2.0, 1.2], t: [0.6, 1.2, 12], d: [0.5, 0.05, 0.3] };   // colonnade (Phase 4)
-    else DRIFT = { p: [8.5, 2.6, 13.5], t: [2.8, 0.8, 5.0], d: [0.12, 0.02, 0.08] };        // brazier, nearly fixed (Phase 5)
+    else if (DEMO_MODE === 'brazier') DRIFT = { p: [8.5, 2.6, 13.5], t: [2.8, 0.8, 5.0], d: [0.12, 0.02, 0.08] };   // brazier, nearly fixed (Phase 5)
+    else DRIFT = { p: [13, 0.8, 17], t: [3.0, 10.0, 0.5], d: [0.1, 0.02, 0.06] };           // strike: low angle on the struck column (Phase 6)
     if (DRIFT) { camera.position.set(...DRIFT.p); controls.target.set(...DRIFT.t); demoDrift = true; }
     controls.update();
     renderer.domElement.addEventListener('pointerdown', () => { demoDrift = false; }, { once: true });
@@ -1361,7 +1506,9 @@ try {
 
   renderer.setAnimationLoop(() => {
     const frameStart = performance.now();
-    const rawDt = clock.delta(), dt = Math.min(rawDt, 0.05);
+    const rawDt = clock.delta();
+    if (slowT > 0) { slowT -= rawDt; timeScale = slowT > 0.5 ? 0.25 : 1 - 0.75 * slowT / 0.5; } else timeScale = 1;   // T: slow motion
+    const dt = Math.min(rawDt, 0.05) * timeScale;
     const time = clock.elapsed;
     perf.worstFrame = Math.max(perf.worstFrame, rawDt * 1000);
 
@@ -1474,7 +1621,7 @@ try {
     }
   });
   window.__storm = { ok: true, pieces: pieces.length, get boulders() { return boulders.length; }, get chunks() { return chunks.length; },
-    get disturbed() { return pieces.filter(p => p.kind !== 'static' && p.mesh.position.distanceTo(p.p0) > 0.6).length; }, skip: () => endIntro(), strikeTemple: () => strikeTemple(), sfx, renderer, setDensity, setGranite, setGround, setLightmaps, setLivingFire, FIRE, braziers, LIGHT, embers, get lmCool() { return LM_COOL.value; }, set lmCool(v) { LM_COOL.value = v; }, get lmWarm() { return LM_WARM.value; }, set lmWarm(v) { LM_WARM.value = v; }, toggleBraziers: () => toggleBraziers(), get demoDrift() { return demoDrift; }, set demoDrift(v) { demoDrift = v; }, get perf() { return window.__perf; }, introAt: t => { introT = t; }, release, camera, controls, dustBurst, flash: () => flash,
+    get disturbed() { return pieces.filter(p => p.kind !== 'static' && p.mesh.position.distanceTo(p.p0) > 0.6).length; }, skip: () => endIntro(), strikeTemple: () => strikeTemple(), sfx, renderer, setDensity, setGranite, setGround, setLightmaps, setLivingFire, FIRE, braziers, LIGHT, embers, setRealLightning, strikeTemple, scorches, get strike() { return strike; }, BU, get lmCool() { return LM_COOL.value; }, set lmCool(v) { LM_COOL.value = v; }, get lmWarm() { return LM_WARM.value; }, set lmWarm(v) { LM_WARM.value = v; }, toggleBraziers: () => toggleBraziers(), get demoDrift() { return demoDrift; }, set demoDrift(v) { demoDrift = v; }, get perf() { return window.__perf; }, introAt: t => { introT = t; }, release, camera, controls, dustBurst, flash: () => flash,
     get bpos() { return boulders.map(b => b.mesh.position.toArray().map(v => +v.toFixed(1))).concat(['sim', +simTime.toFixed(1), 'chunks', chunks.length]); },
     get disturbedNames() { return pieces.filter(p => p.kind !== 'static' && p.mesh.position.distanceTo(p.p0) > 0.6).map(p => p.mesh.name + ':' + p.mesh.position.distanceTo(p.p0).toFixed(1)); } };
 } catch (err) {
