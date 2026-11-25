@@ -1,0 +1,6 @@
+{
+  "version": "v07-atmosphere",
+  "three_boulder_wave": {"camera": [16, 9, -16], "target": [-1, 4, -33], "duration_s": 8,
+    "fps": 50.4, "worst_frame_ms": 50, "frames_over_50ms": 1, "physics_avg_ms": 1.12, "physics_peak_ms": 2.06},
+  "dense_impacts_phase7": {"fps": 32.9, "freezes_ms": [783, 483]}
+}
