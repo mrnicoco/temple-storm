@@ -111,7 +111,7 @@ import * as RAPIER_NS from 'rapier';
 const RAPIER = RAPIER_NS.default ?? RAPIER_NS;
 const PARAMS = new URLSearchParams(location.search);
 const DEMO = PARAMS.has('demo');
-const DEMO_MODE = PARAMS.get('demo') || 'strike';            // ?demo (stone close-up) or ?demo=impact
+const DEMO_MODE = PARAMS.get('demo') || 'rain';            // ?demo (stone close-up) or ?demo=impact
 
 // Where the scene and textures live when they are not embedded: '../build/' in development; a version folder's
 // build (tools/build_version.py) sets it to 'assets/' (from v04, each file under the 25 MiB per-file limit).
@@ -1766,7 +1766,8 @@ try {
     else if (DEMO_MODE === 'ground') DRIFT = { p: [9, 1.9, -9], t: [-3, 4.5, -38], d: [3.0, 0.2, 1.0] };   // ground: low tracking shot
     else if (DEMO_MODE === 'colonnade') DRIFT = { p: [1.35, 2.0, 1.2], t: [0.6, 1.2, 12], d: [0.5, 0.05, 0.3] };   // colonnade (Phase 4)
     else if (DEMO_MODE === 'brazier') DRIFT = { p: [8.5, 2.6, 13.5], t: [2.8, 0.8, 5.0], d: [0.12, 0.02, 0.08] };   // brazier, nearly fixed (Phase 5)
-    else DRIFT = { p: [13, 0.8, 17], t: [3.0, 10.0, 0.5], d: [0.1, 0.02, 0.06] };           // strike: low angle on the struck column (Phase 6)
+    else if (DEMO_MODE === 'strike') DRIFT = { p: [13, 0.8, 17], t: [3.0, 10.0, 0.5], d: [0.1, 0.02, 0.06] };   // strike: low angle on the struck column (Phase 6)
+    else DRIFT = { p: [3.6, 2.1, 1.4], t: [4.8, 1.5, 14], d: [0.12, 0.03, 0.08] };          // rain: backlit brazier through the colonnade (Phase 7)
     if (DRIFT) { camera.position.set(...DRIFT.p); controls.target.set(...DRIFT.t); demoDrift = true; }
     controls.update();
     renderer.domElement.addEventListener('pointerdown', () => { demoDrift = false; }, { once: true });
