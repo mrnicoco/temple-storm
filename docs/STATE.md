@@ -7,7 +7,7 @@ Short, living status of the project. Update it every time a phase starts or clos
 | | |
 |---|---|
 | Latest validated version | `v09-impacts-grass` (tag), folder `~/blender_bake_demo/temple_storm/v09_impacts_grass/` |
-| Phase in progress | None: the nine-phase plan is complete |
+| Phase in progress | Phase 10 — Showcase and exploration (`v10-showcase`), branch `phase/10-showcase` |
 | Next phase | None planned (see known limitations for follow-ups) |
 | Open decisions for the next phase | To be asked at the start of Phase 8 |
 | Public site | https://temple-storm.pages.dev (Cloudflare Pages project `temple-storm`, deployed from `site/` by `.github/workflows/deploy.yml`) |
