@@ -1196,11 +1196,12 @@ try {
       .filter(m => m.geometry.boundingBox.clone().expandByScalar(0.5).containsPoint(pt));
     const hotU = uniform(1.0), mat = scorchMaterial(hotU), parts = [];
     for (const m of target) for (const [rot, size] of [[new THREE.Euler(-Math.PI / 2, 0, rand(0, 6.28)), new THREE.Vector3(1.6, 1.6, 1.4)],
-                                                     [new THREE.Euler(0, rand(0, 6.28), 0), new THREE.Vector3(1.5, 2.2, 2.4)]]) {
-      const c = pt.clone(); if (rot.x === 0) c.y -= 0.6;
+                                                     [new THREE.Euler(0, rand(0, 6.28), 0), new THREE.Vector3(1.4, 1.4, 1.6)]]) {   // compact: capital and top of the shaft
+      const c = pt.clone(); if (rot.x === 0) c.y -= 0.4;
       const d = new THREE.Mesh(new DecalGeometry(m, c, rot, size), mat); d.renderOrder = 2; d.receiveShadow = true; scene.add(d); parts.push(d);
     }
     scorches.push({ hotU, parts, age: 0 });
+    while (scorches.length > 20) { const o = scorches.shift(); for (const d of o.parts) { scene.remove(d); d.geometry.dispose(); } }   // cap: the oldest burn goes
   }
   function clearScorches() { for (const s of scorches) for (const d of s.parts) { scene.remove(d); d.geometry.dispose(); } scorches.length = 0; }
   function impactBurst(pt) {                                          // at the return stroke: chips, hot sparks, steam, glow, scorch
