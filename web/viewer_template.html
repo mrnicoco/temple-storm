@@ -391,14 +391,18 @@ try {
   // uniform veil (far rain). Mist pools in the plaza and the gully; the hill emerges. ?fogd= ?fogf= ?fogv= to try values.
   // Soft falloff (density halves every ~6 m, after review: no sharp fog line).
   const HFOG = { dens: uniform(+(PARAMS.get('fogd') ?? 0.016)), fall: uniform(+(PARAMS.get('fogf') ?? 0.12)), base: uniform(0.0),
-                 veil: uniform(+(PARAMS.get('fogv') ?? 0.005)), color: uniform(FOG.clone()) };
+                 veil: uniform(+(PARAMS.get('fogv') ?? 0.009)), color: uniform(FOG.clone()) };
   const heightFogFactor = Fn(() => {
     const d = positionWorld.sub(cameraPosition), dist = d.length().max(0.001), rdy = d.y.div(dist);
     const a = HFOG.dens.mul(HFOG.fall.negate().mul(cameraPosition.y.sub(HFOG.base)).exp());
     const k = HFOG.fall.mul(rdy);
     const integ = k.abs().lessThan(0.001).select(a.mul(dist), a.mul(oneMinus(k.negate().mul(dist).exp())).div(k));
     const patchy = mx_noise_float(positionWorld.mul(0.05).add(vec3(time.mul(0.03), 0.0, time.mul(0.02)))).mul(0.2).add(1.0);   // drifting patches, +-20%
-    return oneMinus(integ.mul(patchy).add(HFOG.veil.mul(dist)).negate().exp());
+    const hf = oneMinus(integ.mul(patchy).add(HFOG.veil.mul(dist)).negate().exp());
+    // The terrain ends at 65 m from the centre: fade it fully into the fog colour (= the background) before its edge,
+    // so no horizon line shows where the world stops (after review).
+    const edge = smoothstep(28.0, 58.0, positionWorld.x.abs().max(positionWorld.z.abs()));
+    return hf.max(edge);
   })();
   scene.fogNode = fog(HFOG.color, heightFogFactor);
 
@@ -438,7 +442,8 @@ try {
     col.assign(mix(col, cloudCol, cloud.mul(smoothstep(-0.05, 0.12, d.y))));
     const fl = pow(tmax(dot(d, skyU.flashDir), 0.0), 5.0);
     col.addAssign(vec3(0.55, 0.62, 0.85).mul(skyU.flash).mul(fl.mul(2.2).add(0.12)).mul(cloud.mul(1.2).add(0.35)));
-    return mix(cvec('#1c2430'), col, smoothstep(-0.03, 0.2, d.y));
+    // The low sky melts into the live fog colour (the terrain fades into it at its edge): no horizon line (Phase 7 review).
+    return mix(HFOG.color, col, smoothstep(0.0, 0.42, d.y));
   })();
   const sky = new THREE.Mesh(new THREE.SphereGeometry(500, 48, 24), skyMat);
   sky.renderOrder = -10; sky.frustumCulled = false; scene.add(sky);
