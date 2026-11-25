@@ -614,11 +614,13 @@ try {
     m.castShadow = true; m.receiveShadow = true;
     if (m.name.startsWith('Cliff_')) { m.material = cliffMat; cliffMeshes.push(m); continue; }   // limestone cliffs (Phase 3): static, trimesh colliders
     if (m.name.startsWith('Terrain')) { terrain = m; continue; }
-    const kind = m.name.startsWith('Drum') ? 'drum' : m.name.startsWith('Block') ? 'block' : 'static';
+    // Phase 4: the temple is static (baked light); only fallen drums and loose stones stay dynamic
+    const loose = m.name.startsWith('Drum_Fallen') || m.name.startsWith('Block_Stone');
+    const kind = !loose ? 'static' : m.name.startsWith('Drum') ? 'drum' : 'block';
     g.computeBoundingBox(); boxUV(g, 0.42);
     {
       const sz = new THREE.Vector3(); g.boundingBox.getSize(sz); const n = g.attributes.position.count;
-      const half = new Float32Array(n * 3), shp = new Float32Array(n).fill(kind === 'drum' ? 1 : 0), tint = new Float32Array(n * 3);
+      const half = new Float32Array(n * 3), shp = new Float32Array(n).fill(m.name.startsWith('Drum') ? 1 : 0), tint = new Float32Array(n * 3);
       const tk = 0.92 + Math.random() * 0.16, tw = (Math.random() - 0.5) * 0.04;
       for (let i = 0; i < n; i++) { half.set([sz.x / 2, sz.y / 2, sz.z / 2], i * 3); tint.set([tk + tw, tk, tk - tw], i * 3); }
       g.setAttribute('aLocal', g.attributes.position.clone()); g.setAttribute('aLocalN', g.attributes.normal.clone());
@@ -750,7 +752,7 @@ try {
       d.setTranslation(p.p0.x, p.p0.y, p.p0.z).setRotation({ x: p.q0.x, y: p.q0.y, z: p.q0.z, w: p.q0.w });
       p.body = world.createRigidBody(d);
       p.bb.getSize(s); p.bb.getCenter(c);
-      const cd = p.kind === 'drum' ? RAPIER.ColliderDesc.cylinder(s.y / 2, (s.x + s.z) / 4) : RAPIER.ColliderDesc.cuboid(s.x / 2, s.y / 2, s.z / 2);
+      const cd = p.mesh.name.startsWith('Drum') ? RAPIER.ColliderDesc.cylinder(s.y / 2, (s.x + s.z) / 4) : RAPIER.ColliderDesc.cuboid(s.x / 2, s.y / 2, s.z / 2);
       cd.setTranslation(c.x, c.y, c.z).setFriction(0.85).setRestitution(0.04).setDensity(2.4);
       world.createCollider(cd, p.body);
       p.prevV = new THREE.Vector3(); p.lastDust = 0;
