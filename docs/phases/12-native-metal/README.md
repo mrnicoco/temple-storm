@@ -99,3 +99,19 @@ Ported from v11 Phase 9: two layers of tufts of 3 blades (5 triangles each) on w
 **Not yet.** Trampling by boulders and fragments (texture written by the physics, 12.4). Comparison shots: the v11 free camera lifts a scripted camera on the low and field shots (y 2.95 and 2.47 instead of 0.7 and 1.2), so those two shots are not the same framing; a v11 page flag to disable the constraint would make the comparison exact.
 
 **Key.** `G` toggles the grass; `TEMPLE_NOGRASS=1` starts without it.
+
+## 12.4a Physics: world, frozen pieces, boulder waves
+
+**Rapier 0.36.1** (native Rust; published 2026-10-10), through its `PhysicsWorld`. Its maths types come from `glamx`, built on glam 0.33.7: the viewer's glam was pinned to the same version so poses and vectors pass between the two without conversion.
+
+**World** (`native/src/physics.rs`, v11 `buildWorld`): terrain heightfield 161 × 161 (81 cm) taken from every 4th vertex of the rendered terrain; one fixed body per temple piece with a box or a cylinder from its own bounds; the 12 loose pieces dynamic, settled for 150 steps, then frozen and lowered onto the rendered relief (641 × 641). Simplification of the v11 rule: v11 casts rays down from the underside vertices against the meshes of nearby stones; here one ray from the piece's centre against the physics colliders decides "on stone" (keep the exact contact) or "on soil" (drop until a third of the underside touches, at most 25 cm). 6 of 12 pieces lowered (v11: 8 of 12). Build time 11 ms.
+
+**Boulders** (v11 `releaseBoulders` / `spawnRock`): limestone templates from the Blender library (now loaded with the scene), scaled 1.1-2.1 m and turned, convex hull of at most ~600 points, density 2.7, CCD; released from the north slope at 9-12.5 m/s towards the temple; at most 14; automatic waves (first after 9 s, then every 11-18 s, 1-3 boulders), `B` for a wave of 3, `R` to rebuild the world. Material: the v11 weathered limestone (`rockMat`) with the ground's light from below.
+
+**Shadows with moving casters.** The static casters are rendered once into static maps (and again after a reset, when the frozen pieces move). While boulders exist, each frame copies the static maps into the live ones (a GPU blit: 3 MB of cubes, 16 MB for the moon) and draws only the boulders on top, for the lights within reach.
+
+**Trampled grass.** The v11 trample texture (256², stamped under boulders near the ground, recovers in ~12 s), uploaded when it changes and read by the grass compute pass.
+
+**Measurements** (wave shot, 16 s with the first automatic wave): 101 FPS, GPU 7.7 ms; physics 0.21 ms on average, 2.3 ms at worst (v11 Phase 8 wave: 2.61 ms average, 4.82 ms peak in WebAssembly).
+
+**Next (12.4b).** Fracture (pre-broken variants from `boulders_frac_raw.glb`, contact-force events), chips, scars on the stone.

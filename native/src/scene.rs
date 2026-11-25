@@ -8,11 +8,11 @@ pub struct Vtx { pub p: [f32; 3], pub n: [f32; 3], pub c: [f32; 4], pub uv: [f32
 /// What a mesh is, which decides its material (matches the web viewer's name rules).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(i32)]
-pub enum Kind { Temple = 0, Loose = 1, Terrain = 2, Cliff = 3, Brazier = 4, Coals = 5 }
+pub enum Kind { Temple = 0, Loose = 1, Terrain = 2, Cliff = 3, Brazier = 4, Coals = 5, Rock = 6 }
 
 /// `ext`: half size of the piece's own box (xyz) and 1 for drums (cylinders), for the exact edge wear of the granite.
 /// `tint`: the small random colour shift of each stone (v11 aTint), here from a hash of its name.
-pub struct Mesh { pub name: String, pub kind: Kind, pub model: Mat4, pub first_index: u32, pub index_count: u32, pub base_vertex: u32, pub ext: [f32; 4], pub tint: [f32; 3], pub center: glam::Vec3, pub radius: f32 }
+pub struct Mesh { pub name: String, pub kind: Kind, pub model: Mat4, pub first_index: u32, pub index_count: u32, pub base_vertex: u32, pub ext: [f32; 4], pub tint: [f32; 3], pub center: glam::Vec3, pub radius: f32, pub local_center: glam::Vec3 }
 
 fn name_rand(name: &str, salt: u64) -> f32 {
     let mut h: u64 = 0xcbf29ce484222325 ^ salt;
@@ -24,7 +24,7 @@ fn name_rand(name: &str, salt: u64) -> f32 {
 pub struct Scene { pub vertices: Vec<Vtx>, pub indices: Vec<u32>, pub meshes: Vec<Mesh> }
 
 pub fn kind_of(name: &str, has_uv: bool) -> Option<Kind> {
-    if name.starts_with("Boulder_") { return None; }           // boulder library: templates for Phase 12.4
+    if name.starts_with("Boulder_") { return Some(Kind::Rock); }  // boulder library: templates, drawn only as spawned boulders
     if name.starts_with("Cliff_") { return Some(Kind::Cliff); }
     if name.starts_with("Terrain") { return Some(Kind::Terrain); }
     if name.starts_with("Brazier_") { return Some(if name.ends_with("_Coals") { Kind::Coals } else { Kind::Brazier }); }
@@ -61,6 +61,7 @@ pub fn load(path: &str) -> Result<Scene, String> {
             let tk = 0.92 + name_rand(&name, 1) * 0.16;
             let tw = (name_rand(&name, 2) - 0.5) * 0.04;
             sc.meshes.push(Mesh { name: name.clone(), kind, model, first_index, index_count: idx.len() as u32, base_vertex, ext, tint: [tk + tw, tk, tk - tw],
+                local_center: glam::Vec3::new((lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0),
                 center: model.transform_point3(glam::Vec3::new((lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0)),
                 radius: glam::Vec3::new(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]).length() / 2.0 * model.x_axis.truncate().length().max(model.y_axis.truncate().length()) });
         }

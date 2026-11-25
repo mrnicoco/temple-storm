@@ -1,9 +1,10 @@
 //! Temple of the Storm — native Metal viewer (Phase 12).
 //! 12.1: window, CAMetalLayer, frame timing.  12.2: the Blender scene with its baked lighting, measurement shots.
-//! Keys: 1-8 measurement shots, G grass on/off, Esc quits.  Env: TEMPLE_ASSETS (folder), TEMPLE_SHOT (name), TEMPLE_CAPTURE (png path),
+//! Keys: 1-8 measurement shots, B boulders, R reset, G grass on/off, Esc quits.  Env: TEMPLE_ASSETS (folder), TEMPLE_SHOT (name), TEMPLE_CAPTURE (png path),
 //! TEMPLE_EXIT_AFTER (seconds, prints a JSON summary).
 #![allow(unused_unsafe)]
 
+mod physics;
 mod render;
 mod scene;
 
@@ -37,7 +38,7 @@ const SHOTS: [(&str, [f32; 3], [f32; 3]); 8] = [
     ("wave", [16.0, 9.0, -16.0], [-1.0, 4.0, -33.0]),
 ];
 
-struct Gpu { queue: Retained<ProtocolObject<dyn MTLCommandQueue>>, layer: Retained<CAMetalLayer>, renderer: Renderer }
+struct Gpu { queue: Retained<ProtocolObject<dyn MTLCommandQueue>>, layer: Retained<CAMetalLayer>, renderer: Renderer, physics: physics::Physics, scene: scene::Scene }
 
 #[derive(Default)]
 struct Stats { frames: u32, cpu_ms_sum: f64, gpu_ms_sum: f64, gpu_n: u32, window_start: Option<Instant>, total_frames: u64 }
@@ -55,6 +56,9 @@ struct App {
     report: Vec<(f64, f64)>,
     load_ms: f64,
     tufts: Vec<u32>,
+    phys_ms: f64,
+    phys_peak: f64,
+    capture_at: f64,
 }
 
 fn attach_layer(window: &Window, device: &ProtocolObject<dyn MTLDevice>) -> Retained<CAMetalLayer> {
@@ -101,7 +105,17 @@ impl App {
             if gpu_ms > 0.0 { self.stats.gpu_ms_sum += gpu_ms; self.stats.gpu_n += 1; }
         }
         let cam = self.camera();
-        let take_capture = self.capture.is_some() && self.start.elapsed().as_secs_f64() > 2.0;
+        if let Some(g) = &mut self.gpu {
+            let pt = Instant::now();
+            g.physics.update((cpu_ms / 1000.0) as f32);
+            let pms = pt.elapsed().as_secs_f64() * 1000.0;
+            self.phys_ms = self.phys_ms * 0.95 + pms * 0.05;
+            if self.start.elapsed().as_secs_f64() > 1.0 { self.phys_peak = self.phys_peak.max(pms); }
+            let rocks: Vec<_> = g.physics.boulders.iter().map(|b| (b.template, g.physics.boulder_model(b), b.r)).collect();
+            g.renderer.set_rocks(&rocks);
+            if g.physics.trample_dirty { g.renderer.set_trample(&g.physics.trample); g.physics.trample_dirty = false; }
+        }
+        let take_capture = self.capture.is_some() && self.start.elapsed().as_secs_f64() > self.capture_at;
         let Some(g) = &mut self.gpu else { return false };
         if take_capture {
             let path = self.capture.take().unwrap();
@@ -133,7 +147,7 @@ impl App {
             let fps = st.frames as f64 / span;
             let gpu = if st.gpu_n > 0 { st.gpu_ms_sum / st.gpu_n as f64 } else { 0.0 };
             if let Some(w) = &self.window {
-                w.set_title(&format!("Temple of the Storm — native Metal | shot {} | {:.1} FPS | GPU {:.2} ms | tufts {:?}", SHOTS[self.shot].0, fps, gpu, self.tufts));
+                w.set_title(&format!("Temple of the Storm — native Metal | shot {} | {:.1} FPS | GPU {:.2} ms | physics {:.2} ms | tufts {:?}", SHOTS[self.shot].0, fps, gpu, self.phys_ms, self.tufts));
             }
             self.report.push((fps, gpu));
             *st = Stats { total_frames: st.total_frames, ..Default::default() };
@@ -156,10 +170,14 @@ impl ApplicationHandler for App {
         let assets = std::env::var("TEMPLE_ASSETS").unwrap_or_else(|_| format!("{}/blender_bake_demo/temple_storm/v12_native_metal", std::env::var("HOME").unwrap()));
         let t0 = Instant::now();
         let sc = scene::load(&format!("{assets}/storm_ruins_raw.glb")).expect("scene");
-        let renderer = Renderer::new(device, &queue, &sc, &assets);
+        let mut renderer = Renderer::new(device, &queue, &sc, &assets);
+        let tp = Instant::now();
+        let physics = physics::Physics::new(&sc);
+        for l in &physics.loose { renderer.set_piece_model(l.mesh, physics.loose_model(l)); }
+        println!("{{\"physics_build_ms\":{:.0},\"loose\":{},\"lowered\":{}}}", tp.elapsed().as_secs_f64() * 1000.0, physics.loose.len(), physics.lowered);
         self.load_ms = t0.elapsed().as_secs_f64() * 1000.0;
         println!("{}", renderer.stats);
-        self.gpu = Some(Gpu { queue, layer, renderer });
+        self.gpu = Some(Gpu { queue, layer, renderer, physics, scene: sc });
         self.window = Some(window);
         self.resize();
         self.start = Instant::now();
@@ -179,7 +197,14 @@ impl ApplicationHandler for App {
                 Key::Named(NamedKey::Escape) => el.exit(),
                 Key::Character(c) => {
                     if let Some(d) = c.chars().next().and_then(|c| c.to_digit(10)) { if (1..=8).contains(&d) { self.shot = d as usize - 1; } }
-                    if c.as_str() == "g" { if let Some(g) = &mut self.gpu { g.renderer.grass_on = !g.renderer.grass_on; } }
+                    if let Some(g) = &mut self.gpu {
+                        match c.as_str() {
+                            "g" => g.renderer.grass_on = !g.renderer.grass_on,
+                            "b" => g.physics.release(3),
+                            "r" => { g.physics.build(&g.scene); for l in &g.physics.loose { g.renderer.set_piece_model(l.mesh, g.physics.loose_model(l)); } }
+                            _ => {}
+                        }
+                    }
                 }
                 _ => {}
             },
@@ -200,12 +225,12 @@ fn main() {
     let shot = std::env::var("TEMPLE_SHOT").ok().and_then(|s| SHOTS.iter().position(|x| x.0 == s)).unwrap_or(2);
     let el = EventLoop::new().expect("event loop");
     let now = Instant::now();
-    let mut app = App { window: None, gpu: None, start: now, last: now, stats: Stats::default(), pending: None, exit_after, capture, shot, report: Vec::new(), load_ms: 0.0, tufts: Vec::new() };
+    let mut app = App { window: None, gpu: None, start: now, last: now, stats: Stats::default(), pending: None, exit_after, capture, shot, report: Vec::new(), load_ms: 0.0, tufts: Vec::new(), phys_ms: 0.0, phys_peak: 0.0, capture_at: std::env::var("TEMPLE_CAPTURE_AT").ok().and_then(|v| v.parse().ok()).unwrap_or(2.0) };
     el.run_app(&mut app).expect("run");
     let r: Vec<_> = app.report.iter().skip(2).collect();
     if !r.is_empty() {
         let fps = r.iter().map(|x| x.0).sum::<f64>() / r.len() as f64;
         let gpu = r.iter().map(|x| x.1).sum::<f64>() / r.len() as f64;
-        println!("{{\"shot\":\"{}\",\"fps\":{:.1},\"gpu_ms\":{:.3},\"frames\":{},\"load_ms\":{:.0},\"tufts\":{:?}}}", SHOTS[app.shot].0, fps, gpu, app.stats.total_frames, app.load_ms, app.tufts);
+        println!("{{\"shot\":\"{}\",\"fps\":{:.1},\"gpu_ms\":{:.3},\"frames\":{},\"load_ms\":{:.0},\"tufts\":{:?},\"phys_ms\":{:.2},\"phys_peak_ms\":{:.2},\"boulders\":{}}}", SHOTS[app.shot].0, fps, gpu, app.stats.total_frames, app.load_ms, app.tufts, app.phys_ms, app.phys_peak, app.gpu.as_ref().map(|g| g.physics.boulders.len()).unwrap_or(0));
     }
 }

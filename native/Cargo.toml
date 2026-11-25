@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-glam = "0.34.3"
+glam = "=0.33.7"
 gltf = { version = "1.4.1", default-features = false, features = ["utils", "names"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 objc2 = "0.6.5"
@@ -13,6 +13,7 @@ objc2-core-foundation = { version = "0.3.2", features = ["CFCGTypes"] }
 objc2-foundation = "0.3.2"
 objc2-metal = { version = "0.3.2", features = ["MTLDevice", "MTLCommandQueue", "MTLCommandBuffer", "MTLRenderCommandEncoder", "MTLRenderPass", "MTLTexture", "MTLPixelFormat", "MTLDrawable", "MTLCommandEncoder", "MTLTypes", "MTLResource", "MTLAllocation"] }
 objc2-quartz-core = { version = "0.3.2", features = ["CAMetalLayer", "CALayer", "objc2-metal"] }
+rapier3d = "0.36.1"
 raw-window-handle = "0.6.2"
 serde_json = "1.0.154"
 winit = "0.30.13"

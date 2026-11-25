@@ -82,6 +82,13 @@ pub struct Renderer {
     shadow_depth_state: Retained<ProtocolObject<dyn MTLDepthStencilState>>,
     brz_shadow: Tex,
     moon_shadow: Tex,
+    brz_static: Tex,
+    moon_static: Tex,
+    live_dynamic: bool,
+    local_centers: Vec<Vec3>,
+    radii: Vec<f32>,
+    dyn_rocks: Vec<(Draw, u32, u32, u32, Vec3, f32)>,
+    trample: Tex,
     moon_dirty: bool,
     brz_dirty: bool,
     casters: Vec<Caster>,
@@ -195,6 +202,18 @@ impl Renderer {
             dev.newTextureWithDescriptor(&d).expect("brazier shadows")
         };
         let moon_shadow = target(dev, MTLPixelFormat::Depth32Float, 2048, 2048, MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead, MTLStorageMode::Private);
+        // Static casters are rendered once into *_static; each frame with boulders nearby, *_static is copied into the live
+        // maps and only the boulders are drawn on top.
+        let moon_static = target(dev, MTLPixelFormat::Depth32Float, 2048, 2048, MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead, MTLStorageMode::Private);
+        let brz_static = unsafe {
+            let d = MTLTextureDescriptor::textureCubeDescriptorWithPixelFormat_size_mipmapped(MTLPixelFormat::Depth32Float, SHADOW_RES, false);
+            d.setTextureType(MTLTextureType::TypeCubeArray);
+            d.setArrayLength(2);
+            d.setUsage(MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead);
+            d.setStorageMode(MTLStorageMode::Private);
+            dev.newTextureWithDescriptor(&d).expect("brazier static shadows")
+        };
+        let trample = target(dev, MTLPixelFormat::R8Unorm, 256, 256, MTLTextureUsage::ShaderRead, MTLStorageMode::Shared);
         // ---- grass (v11 Phase 9) ----
         let grass_pso = unsafe {
             let d = MTLRenderPipelineDescriptor::new();
@@ -320,7 +339,7 @@ impl Renderer {
         let counts = [Kind::Temple, Kind::Loose, Kind::Terrain, Kind::Cliff, Kind::Brazier, Kind::Coals].map(|k| scene.meshes.iter().filter(|m| m.kind == k).count());
         let stats = format!("{{\"meshes\":{},\"vertices\":{},\"triangles\":{},\"temple\":{},\"loose\":{},\"terrain\":{},\"cliffs\":{},\"braziers\":{},\"coals\":{}}}",
             scene.meshes.len(), scene.vertices.len(), scene.indices.len() / 3, counts[0], counts[1], counts[2], counts[3], counts[4], counts[5]);
-        Renderer { device, scene_pso, tone_pso, tone_pso_capture, depth_state, s_rep, s_clamp, vb, ib, draws, textures, shadow_pso, moon_pso, shadow_depth_state, brz_shadow, moon_shadow, moon_dirty: true, brz_dirty: true, casters, fires, rng: Rng(0x9E3779B97F4A7C15), grass_pso, grass_fill, grass, blade_vb, blade_ib, fine_h, grass_on: std::env::var("TEMPLE_NOGRASS").is_err(), last_time: 0.0, frame_no: 0, hdr: None, depth: None, size: (0, 0), frame, exposure: 1.3, stats }
+        Renderer { device, scene_pso, tone_pso, tone_pso_capture, depth_state, s_rep, s_clamp, vb, ib, draws, textures, shadow_pso, moon_pso, shadow_depth_state, brz_shadow, moon_shadow, brz_static, moon_static, live_dynamic: false, local_centers: scene.meshes.iter().map(|m| m.local_center).collect(), radii: scene.meshes.iter().map(|m| m.radius).collect(), dyn_rocks: Vec::new(), trample, moon_dirty: true, brz_dirty: true, casters, fires, rng: Rng(0x9E3779B97F4A7C15), grass_pso, grass_fill, grass, blade_vb, blade_ib, fine_h, grass_on: std::env::var("TEMPLE_NOGRASS").is_err(), last_time: 0.0, frame_no: 0, hdr: None, depth: None, size: (0, 0), frame, exposure: 1.3, stats }
     }
 
     fn ensure_targets(&mut self, w: usize, h: usize) {
@@ -358,11 +377,16 @@ impl Renderer {
         }
     }
 
-    fn encode_casters(&self, e: &ProtocolObject<dyn MTLRenderCommandEncoder>, near: Option<(Vec3, f32)>) {
+    fn encode_casters(&self, e: &ProtocolObject<dyn MTLRenderCommandEncoder>, near: Option<(Vec3, f32)>, dynamic: bool) {
+        let list: Vec<(&Draw, u32, u32, u32, Vec3, f32)> = if dynamic {
+            self.dyn_rocks.iter().map(|r| (&r.0, r.1, r.2, r.3, r.4, r.5)).collect()
+        } else {
+            self.casters.iter().map(|c| { let x = &self.draws[c.draw]; (&x.0, x.1, x.2, x.3, c.center, c.radius) }).collect()
+        };
         unsafe {
-            for c in &self.casters {
-                if let Some((p, r)) = near { if c.center.distance(p) - c.radius > r { continue; } }
-                let (d, first, count, base) = &self.draws[c.draw];
+            for (d, first, count, base, center, radius) in list {
+                if let Some((p, r)) = near { if center.distance(p) - radius > r { continue; } }
+                let (first, count, base) = (&first, &count, &base);
                 e.setVertexBytes_length_atIndex(NonNull::from(d).cast(), std::mem::size_of::<Draw>(), 2);
                 e.drawIndexedPrimitives_indexCount_indexType_indexBuffer_indexBufferOffset_instanceCount_baseVertex_baseInstance(
                     MTLPrimitiveType::Triangle, *count as usize, MTLIndexType::UInt32, &self.ib, *first as usize * 4, 1, *base as isize, 0);
@@ -370,59 +394,100 @@ impl Renderer {
         }
     }
 
-    /// Brazier shadow cubes and the moon's map, rendered when their casters change (once, for the static scene).
+    /// Shadow maps. Static casters (temple, frozen pieces) are rendered once into the *_static maps (again after a reset);
+    /// while boulders are around, the static maps are copied into the live ones each frame and only the boulders drawn on top.
     fn encode_shadows(&mut self, cb: &ProtocolObject<dyn MTLCommandBuffer>) {
         const DIRS: [(Vec3, Vec3); 6] = [(Vec3::X, Vec3::NEG_Y), (Vec3::NEG_X, Vec3::NEG_Y), (Vec3::Y, Vec3::Z), (Vec3::NEG_Y, Vec3::NEG_Z), (Vec3::Z, Vec3::NEG_Y), (Vec3::NEG_Z, Vec3::NEG_Y)];
         // GL cube face table + flipped Y = Metal's cube layout (same face selection and s,t rules, top-left origin).
         let proj = Mat4::from_scale(Vec3::new(1.0, -1.0, 1.0)) * perspective(std::f32::consts::FRAC_PI_2, 1.0, 0.2, SHADOW_FAR);
-        // The casters are static until the physics arrives (12.4): both cubes are rendered once, from the flames' mean
-        // position; the light itself still moves with the flames. Dynamic casters will mark them dirty.
-        let lights: Vec<usize> = if self.brz_dirty { self.brz_dirty = false; vec![0, 1] } else { vec![] };
-        for li in lights {
-            let lp = self.frame.brz_shadow[li].truncate();
-            for (f, (dir, up)) in DIRS.iter().enumerate() {
-                let vp = proj * look_at(lp, lp + *dir, *up);
-                self.frame.face_vp[li * 6 + f] = vp;
-                let sp = ShadowPass { vp, light_pos: lp.extend(SHADOW_FAR) };
-                unsafe {
-                    let rp = MTLRenderPassDescriptor::new();
-                    let da = rp.depthAttachment();
-                    da.setTexture(Some(&self.brz_shadow));
-                    da.setSlice(li * 6 + f);
-                    da.setLoadAction(MTLLoadAction::Clear);
-                    da.setClearDepth(1.0);
-                    da.setStoreAction(MTLStoreAction::Store);
-                    let e = cb.renderCommandEncoderWithDescriptor(&rp).expect("shadow encoder");
-                    e.setRenderPipelineState(&self.shadow_pso);
-                    e.setDepthStencilState(Some(&self.shadow_depth_state));
-                    e.setCullMode(MTLCullMode::None);
-                    e.setDepthBias_slopeScale_clamp(0.0, 2.0, 0.01);
-                    e.setVertexBuffer_offset_atIndex(Some(&self.vb), 0, 0);
-                    e.setVertexBytes_length_atIndex(NonNull::from(&sp).cast(), std::mem::size_of::<ShadowPass>(), 1);
-                    self.encode_casters(&e, Some((lp, SHADOW_FAR)));
-                    e.endEncoding();
-                }
-            }
+        let face_vp = |lp: Vec3, f: usize| proj * look_at(lp, lp + DIRS[f].0, DIRS[f].1);
+        for li in 0..2 { let lp = self.frame.brz_shadow[li].truncate(); for f in 0..6 { self.frame.face_vp[li * 6 + f] = face_vp(lp, f); } }
+        let statics = self.brz_dirty || self.moon_dirty;
+        if self.brz_dirty {
+            self.brz_dirty = false;
+            for li in 0..2 { for f in 0..6 { self.cube_pass(cb, &self.brz_static, li, f, false, false); } }
         }
-        if self.moon_dirty {
-            self.moon_dirty = false;
-            let sp = ShadowPass { vp: self.frame.moon_vp, light_pos: Vec4::ZERO };
+        if self.moon_dirty { self.moon_dirty = false; self.moon_pass(cb, &self.moon_static, false, false); }
+        let dynamic = !self.dyn_rocks.is_empty();
+        if dynamic || self.live_dynamic || statics {
             unsafe {
-                let rp = MTLRenderPassDescriptor::new();
-                let da = rp.depthAttachment();
-                da.setTexture(Some(&self.moon_shadow));
-                da.setLoadAction(MTLLoadAction::Clear);
-                da.setClearDepth(1.0);
-                da.setStoreAction(MTLStoreAction::Store);
-                let e = cb.renderCommandEncoderWithDescriptor(&rp).expect("moon encoder");
-                e.setRenderPipelineState(&self.moon_pso);
-                e.setDepthStencilState(Some(&self.shadow_depth_state));
-                e.setCullMode(MTLCullMode::None);
-                e.setVertexBuffer_offset_atIndex(Some(&self.vb), 0, 0);
-                e.setVertexBytes_length_atIndex(NonNull::from(&sp).cast(), std::mem::size_of::<ShadowPass>(), 1);
-                self.encode_casters(&e, None);
-                e.endEncoding();
+                let blit = cb.blitCommandEncoder().unwrap();
+                blit.copyFromTexture_toTexture(&self.brz_static, &self.brz_shadow);
+                blit.copyFromTexture_toTexture(&self.moon_static, &self.moon_shadow);
+                blit.endEncoding();
             }
+            if dynamic {
+                for li in 0..2 {
+                    let lp = self.frame.brz_shadow[li].truncate();
+                    if !self.dyn_rocks.iter().any(|r| r.4.distance(lp) - r.5 < SHADOW_FAR) { continue; }
+                    for f in 0..6 { self.cube_pass(cb, &self.brz_shadow, li, f, true, true); }
+                }
+                self.moon_pass(cb, &self.moon_shadow, true, true);
+            }
+            self.live_dynamic = dynamic;
+        }
+    }
+
+    fn cube_pass(&self, cb: &ProtocolObject<dyn MTLCommandBuffer>, tex: &Tex, li: usize, f: usize, load: bool, dynamic: bool) {
+        let lp = self.frame.brz_shadow[li].truncate();
+        let sp = ShadowPass { vp: self.frame.face_vp[li * 6 + f], light_pos: lp.extend(SHADOW_FAR) };
+        unsafe {
+            let rp = MTLRenderPassDescriptor::new();
+            let da = rp.depthAttachment();
+            da.setTexture(Some(tex));
+            da.setSlice(li * 6 + f);
+            da.setLoadAction(if load { MTLLoadAction::Load } else { MTLLoadAction::Clear });
+            da.setClearDepth(1.0);
+            da.setStoreAction(MTLStoreAction::Store);
+            let e = cb.renderCommandEncoderWithDescriptor(&rp).expect("shadow encoder");
+            e.setRenderPipelineState(&self.shadow_pso);
+            e.setDepthStencilState(Some(&self.shadow_depth_state));
+            e.setCullMode(MTLCullMode::None);
+            e.setDepthBias_slopeScale_clamp(0.0, 2.0, 0.01);
+            e.setVertexBuffer_offset_atIndex(Some(&self.vb), 0, 0);
+            e.setVertexBytes_length_atIndex(NonNull::from(&sp).cast(), std::mem::size_of::<ShadowPass>(), 1);
+            self.encode_casters(&e, Some((lp, SHADOW_FAR)), dynamic);
+            e.endEncoding();
+        }
+    }
+
+    fn moon_pass(&self, cb: &ProtocolObject<dyn MTLCommandBuffer>, tex: &Tex, load: bool, dynamic: bool) {
+        let sp = ShadowPass { vp: self.frame.moon_vp, light_pos: Vec4::ZERO };
+        unsafe {
+            let rp = MTLRenderPassDescriptor::new();
+            let da = rp.depthAttachment();
+            da.setTexture(Some(tex));
+            da.setLoadAction(if load { MTLLoadAction::Load } else { MTLLoadAction::Clear });
+            da.setClearDepth(1.0);
+            da.setStoreAction(MTLStoreAction::Store);
+            let e = cb.renderCommandEncoderWithDescriptor(&rp).expect("moon encoder");
+            e.setRenderPipelineState(&self.moon_pso);
+            e.setDepthStencilState(Some(&self.shadow_depth_state));
+            e.setCullMode(MTLCullMode::None);
+            e.setVertexBuffer_offset_atIndex(Some(&self.vb), 0, 0);
+            e.setVertexBytes_length_atIndex(NonNull::from(&sp).cast(), std::mem::size_of::<ShadowPass>(), 1);
+            self.encode_casters(&e, None, dynamic);
+            e.endEncoding();
+        }
+    }
+
+    /// Physics results: frozen pieces' transforms (static casters, so the static maps are redrawn), boulders, trample.
+    pub fn set_piece_model(&mut self, mesh: usize, model: Mat4) {
+        self.draws[mesh].0.model = model;
+        if let Some(c) = self.casters.iter_mut().find(|c| c.draw == mesh) { c.center = model.transform_point3(self.local_centers[mesh]); }
+        self.brz_dirty = true; self.moon_dirty = true;
+    }
+    pub fn set_rocks(&mut self, rocks: &[(usize, Mat4, f32)]) {
+        self.dyn_rocks = rocks.iter().map(|&(mesh, model, r)| {
+            let (_, first, count, base) = self.draws[mesh];
+            let d = Draw { model, ext: Vec4::new(r, 0.0, 0.0, 0.0), tint: Vec4::ONE, kind: Kind::Rock as i32, pad: [0; 3] };
+            (d, first, count, base, model.transform_point3(self.local_centers[mesh]), self.radii[mesh] * r)
+        }).collect();
+    }
+    pub fn set_trample(&self, data: &[u8]) {
+        unsafe {
+            let region = MTLRegion { origin: MTLOrigin { x: 0, y: 0, z: 0 }, size: MTLSize { width: 256, height: 256, depth: 1 } };
+            self.trample.replaceRegion_mipmapLevel_withBytes_bytesPerRow(region, 0, NonNull::new(data.as_ptr() as *mut c_void).unwrap(), 256);
         }
     }
 
@@ -433,7 +498,7 @@ impl Renderer {
             let e = cb.computeCommandEncoder().expect("compute encoder");
             e.setComputePipelineState(&self.grass_fill);
             e.setBytes_length_atIndex(NonNull::from(&self.frame).cast(), std::mem::size_of::<Frame>(), 0);
-            for (i, t) in [&self.textures[13], &self.fine_h, &self.textures[15], &self.textures[2], &self.textures[5]].iter().enumerate() {
+            for (i, t) in [&self.textures[13], &self.fine_h, &self.textures[15], &self.textures[2], &self.textures[5], &self.trample].iter().enumerate() {
                 e.setTexture_atIndex(Some(*t), i);
             }
             for g in &self.grass {
@@ -497,7 +562,8 @@ impl Renderer {
             e.setFragmentTexture_atIndex(Some(&self.moon_shadow), self.textures.len() + 1);
             e.setFragmentSamplerState_atIndex(Some(&self.s_rep), 0);
             e.setFragmentSamplerState_atIndex(Some(&self.s_clamp), 1);
-            for (d, first, count, base) in &self.draws {
+            let rocks = self.dyn_rocks.iter().map(|r| (&r.0, &r.1, &r.2, &r.3));
+            for (d, first, count, base) in self.draws.iter().map(|x| (&x.0, &x.1, &x.2, &x.3)).filter(|x| x.0.kind != Kind::Rock as i32).chain(rocks) {
                 let dp = NonNull::from(d).cast::<c_void>();
                 e.setVertexBytes_length_atIndex(dp, std::mem::size_of::<Draw>(), 2);
                 e.setFragmentBytes_length_atIndex(dp, std::mem::size_of::<Draw>(), 2);

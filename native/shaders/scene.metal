@@ -32,7 +32,7 @@ struct ShadowPass { float4x4 vp; float4 lightPos; };
 
 struct Draw { float4x4 model; float4 ext; float4 tint; int kind; int pad0; int pad1; int pad2; };
 
-enum { K_TEMPLE = 0, K_LOOSE = 1, K_TERRAIN = 2, K_CLIFF = 3, K_BRONZE = 4, K_COALS = 5 };
+enum { K_TEMPLE = 0, K_LOOSE = 1, K_TERRAIN = 2, K_CLIFF = 3, K_BRONZE = 4, K_COALS = 5, K_ROCK = 6 };
 
 // Texture slots (no 16-sampler limit here: every set is bound at once).
 enum { T_GRANITE, T_GRANITE_RH, T_WEATHER, T_LIME, T_LIME_RH, T_GRASS, T_GRASS_RH, T_DIRT, T_DIRT_RH, T_SCREE, T_SCREE_RH,
@@ -337,6 +337,29 @@ static Surface ground(VOut in, constant Frame& F, array<texture2d<float>, T_COUN
     return o;
 }
 
+// ---------------- limestone boulders (v11 Phase 2, rockMat) ----------------
+// Each boulder is a library template scaled by r: its own space is the template's, scaled (D.ext.x = r).
+static Surface limestone(VOut in, constant Frame& F, constant Draw& D, array<texture2d<float>, T_COUNT> T, sampler sr, sampler sc) {
+    float3 P = in.pl * D.ext.x, Nl = normalize(in.nl), Nw = normalize(in.nw);
+    const float s = 1.0 / 1.2;
+    float3 base = triplanar(T[T_LIME], sr, P, Nl, s).rgb;
+    float4 rhS = triplanar(T[T_LIME_RH], sr, P, Nl, s);
+    float4 wtr = triplanar(T[T_WEATHER], sr, P, Nl, 0.6);
+    base *= mix(float3(0.78, 0.76, 0.72), float3(1.0, 0.98, 0.94), wtr.x);
+    base = mix(base, float3(0.5, 0.5, 0.38), smoothstep(0.72, 0.8, wtr.y) * 0.55);
+    base = mix(base, float3(0.12, 0.11, 0.1), smoothstep(0.9, 0.96, wtr.z) * 0.5);
+    base *= in.col.x;                                             // baked AO with carved pits, grooves, cracks
+    Surface o;
+    o.albedo = base; o.rough = clamp(rhS.x + 0.05, 0.88, 1.0); o.metal = 0.0;
+    float coarse = triplanar(T[T_LIME_RH], sr, P, Nl, s * 0.3).y;
+    o.n = bumpFrom(rhS.y * 0.7 + coarse * 1.2, 1.8, in.pw, Nw);
+    float w = wetAt(in.pw, Nw, false, F, T[T_RAIN_OCC], sc), st = streaksAt(in.pw, Nw, F.lmGain.w);
+    o.albedo *= mix(1.0, 0.6, w) * (1.0 - st * 0.15);
+    o.rough = mix(o.rough, 0.12, clamp(w * 0.8 + st * 0.15, 0.0, 0.95));
+    o.emissive = 0.0;
+    return o;
+}
+
 // ---------------- bronze braziers and coals (v11 Phase 5.2) ----------------
 static Surface bronze(VOut in, constant Frame& F) {
     float ao = in.col.x, soot = in.col.y; float3 p = in.pl;
@@ -386,6 +409,9 @@ fragment float4 fs_scene(VOut in [[stage_in]], constant Frame& F [[buffer(1)]], 
         bowl = bowlVis(in.pw, F.bowlSrc[0], F.bowlLip[0]) * bowlVis(in.pw, F.bowlSrc[1], F.bowlLip[1]);
     } else if (D.kind == K_COALS) {
         s = coals(in, F);
+    } else if (D.kind == K_ROCK) {
+        s = limestone(in, F, D, T, sRep, sClamp);
+        baked = terrainLight(in.pw, F, T[T_LM_COOL], T[T_LM_BRAZ], sClamp) * 0.5;
     } else {
         s = bronze(in, F);
         if (D.tint.w > 1.5) bowl = bowlVis(in.pw, F.bowlSrc[0], F.bowlLip[0]) * bowlVis(in.pw, F.bowlSrc[1], F.bowlLip[1]);   // stands
@@ -429,7 +455,7 @@ static float grassHash(float2 c) { return fract(sin(dot(c, float2(12.9898, 78.23
 kernel void grass_fill(uint id [[thread_position_in_grid]], constant Frame& F [[buffer(0)]], constant GrassLayer& G [[buffer(1)]],
                        device Tuft* out [[buffer(2)]], device atomic_uint* args [[buffer(3)]],
                        texture2d<float> splat [[texture(0)]], texture2d<float> fineH [[texture(1)]], texture2d<float> occ [[texture(2)]],
-                       texture2d<float> weather [[texture(3)]], texture2d<float> grassTex [[texture(4)]]) {
+                       texture2d<float> weather [[texture(3)]], texture2d<float> grassTex [[texture(4)]], texture2d<float> trample [[texture(5)]]) {
     if (id >= uint(G.N * G.N)) return;
     constexpr sampler sc(filter::linear, address::clamp_to_edge, mip_filter::linear);
     constexpr sampler sr(filter::linear, address::repeat, mip_filter::linear);
@@ -462,7 +488,8 @@ kernel void grass_fill(uint id [[thread_position_in_grid]], constant Frame& F [[
     gc = mix(gc, gc * float3(1.18, 1.06, 0.78), smoothstep(0.45, 0.8, macro) * 0.7);
     uint k = atomic_fetch_add_explicit(&args[1], 1u, memory_order_relaxed);
     out[k].a = float4(xz.x, ground, xz.y, H);
-    out[k].b = float4(h6 * 6.2832, gust * 1.1 + 0.3, 0.0, dry);       // trample (z) comes with the physics, 12.4
+    float tr = trample.sample(sc, (xz + 65.0) / 130.0, level(0)).x;      // flattened by boulders, recovers in ~12 s
+    out[k].b = float4(h6 * 6.2832, gust * 1.1 + 0.3, tr, dry);
     out[k].c = float4(gc, 1.0);
 }
 
