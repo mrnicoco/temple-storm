@@ -75,7 +75,7 @@ body.free #hint{opacity:1}
     <button class="b" id="bStrike">Lightning<kbd>L</kbd></button>
     <button class="b" id="bReset">Reset ruins<kbd>R</kbd></button>
     <button class="b" id="bTemple" style="grid-column:1/-1">Strike the temple<kbd>T</kbd></button>
-    <button class="b" id="bStone">Real lightning (v06)<kbd>C</kbd></button>
+    <button class="b" id="bStone">Atmosphere (v07)<kbd>C</kbd></button>
     <button class="b" id="bDensity">Dense particles<kbd>D</kbd></button>
     <button class="b" id="bPerf">Stats<kbd>P</kbd></button>
     <button class="b" id="bReplay" style="grid-column:1/-1">Replay flythrough</button>
@@ -793,6 +793,68 @@ try {
   rainMat.colorNode = vec3(0.55, 0.62, 0.75).mul(rainU.flash.mul(4.0).add(1.0));
   const rain = new THREE.LineSegments(rainGeo, rainMat); rain.frustumCulled = false; rain.renderOrder = 4; scene.add(rain);
 
+  // ---------------- rain (Phase 7): near streaks, mid-distance layers, far veil in the fog ----------------
+  // Near drops are camera-facing ribbons stretched along their velocity (motion blur), nearly invisible against the dark sky,
+  // bright when backlit by the braziers (forward scattering) or during lightning, hidden under the architraves (rain_occ).
+  let atmosphere = true;                                                     // C: v06 fog and rain
+  const OCC = await (await fetch(ASSET_BASE + 'rain_occ.json', { cache: 'no-cache' })).json();
+  const occTex = await loadTex('', 'rain_occ.png', false); occTex.wrapS = occTex.wrapT = THREE.ClampToEdgeWrapping; occTex.needsUpdate = true;
+  const RAINL = { brz: [0, 1].map(() => uniform(new THREE.Vector4(0, -100, 0, 0))), level: uniform(0.8) };
+  const NR = 9000, NB = 34, NH = 22;
+  const nrGeo = new THREE.BufferGeometry();
+  { const seed = new Float32Array(NR * 16), corner = new Float32Array(NR * 8), idx = new Uint32Array(NR * 6);
+    for (let i = 0; i < NR; i++) { const x = Math.random() * NB, y = Math.random() * NH, z = Math.random() * NB, k = rand(0.7, 1.3);
+      for (let c = 0; c < 4; c++) { seed.set([x, y, z, k], (i * 4 + c) * 4); corner.set([c % 2 ? 1 : -1, c < 2 ? 0 : 1], (i * 4 + c) * 2); }
+      idx.set([i * 4, i * 4 + 1, i * 4 + 3, i * 4, i * 4 + 3, i * 4 + 2], i * 6); }
+    nrGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(NR * 12), 3));
+    nrGeo.setAttribute('aSeed', new THREE.BufferAttribute(seed, 4)); nrGeo.setAttribute('aCorner', new THREE.BufferAttribute(corner, 2));
+    nrGeo.setIndex(new THREE.BufferAttribute(idx, 1)); }
+  const nrMat = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, fog: false });
+  const nrSeed = attribute('aSeed', 'vec4'), nrCorner = attribute('aCorner', 'vec2');
+  const nrCenter = Fn(() => {
+    const H = float(NH), B = float(NB), S = nrSeed.w.mul(9.0);                // 6-12 m/s
+    const c = fmod(nrSeed.y.sub(time.mul(S)), H), ft = H.sub(c).div(S);
+    const wx = nrSeed.x.add(rainU.wind.x.mul(ft)), wz = nrSeed.z.add(rainU.wind.z.mul(ft));
+    const x = rainU.cam.x.add(fmod(wx.sub(rainU.cam.x).add(B.mul(0.5)), B)).sub(B.mul(0.5));
+    const z = rainU.cam.z.add(fmod(wz.sub(rainU.cam.z).add(B.mul(0.5)), B)).sub(B.mul(0.5));
+    return vec3(x, rainU.cam.y.sub(H.mul(0.4)).add(c), z);
+  })();
+  const nrVel = vec3(rainU.wind.x, nrSeed.w.mul(-9.0), rainU.wind.z), nrDir = normalize(nrVel);
+  const nrDist = cameraPosition.sub(nrCenter).length();
+  const nrSide = normalize(nrDir.cross(normalize(cameraPosition.sub(nrCenter))));
+  nrMat.positionNode = nrCenter.add(nrDir.mul(nrVel.length().mul(0.045).mul(nrCorner.y.sub(0.5))))
+    .add(nrSide.mul(float(0.0035).add(nrDist.mul(0.0006)).mul(nrSeed.w).mul(nrCorner.x)));
+  { const P = varying(nrCenter), cx = varying(nrCorner.x), cy = varying(nrCorner.y);
+    const v = normalize(P.sub(cameraPosition));
+    const lit = RAINL.brz.map(b => { const L = b.xyz.sub(P), l = normalize(L);
+      return b.w.mul(v.dot(l).max(0.0).pow(4.0).mul(2.5).add(0.2)).div(L.dot(L).add(0.5)); }).reduce((a, c) => a.add(c));   // forward scattering
+    const ouv = vec2(P.x.add(OCC.half), P.z.add(OCC.half)).div(OCC.half * 2);
+    const inGrid = ouv.x.greaterThan(0.0).and(ouv.x.lessThan(1.0)).and(ouv.y.greaterThan(0.0)).and(ouv.y.lessThan(1.0));
+    const sheltered = inGrid.and(P.y.lessThan(texture(occTex, ouv).x.mul(OCC.hmax))).select(0.0, 1.0);
+    const prof = oneMinus(cx.abs()).mul(cy.mul(3.14159).sin());
+    const d = P.sub(cameraPosition).length(), fade = smoothstep(0.6, 2.0, d).mul(oneMinus(smoothstep(NB * 0.3, NB * 0.5, d)));
+    if (PARAMS.get('raindbg') === '2') nrMat.userData.dbg = vec3(2.0, 0.2, 0.2).mul(sheltered);          // test: shelter only
+    if (PARAMS.get('raindbg') === '3') nrMat.userData.dbg = vec3(1.0, 0.55, 0.25).mul(lit).mul(2.0);    // test: fire light only
+    nrMat.colorNode = vec3(1.0, 0.55, 0.25).mul(lit).add(vec3(0.55, 0.62, 0.75).mul(rainU.flash.mul(2.2).add(0.05)))
+      .mul(prof).mul(fade).mul(sheltered).mul(RAINL.level).mul(0.7);
+  }
+  if (PARAMS.get('raindbg') === '1') nrMat.colorNode = vec3(2.0, 0.2, 0.2);   // test: constant colour, no lighting or shelter
+  if (nrMat.userData.dbg) nrMat.colorNode = nrMat.userData.dbg;
+  const nearRain = new THREE.Mesh(nrGeo, nrMat); nearRain.frustumCulled = false; nearRain.renderOrder = 4; scene.add(nearRain);
+  // Mid-distance layers: thin streaks scrolling on two cylinders around the camera (parallax); the fog fades them.
+  function rainSheet(radius, speed, cols) {
+    const m = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.BackSide });
+    const q = uv(), xs = q.x.mul(cols).add(q.y.mul(rainU.wind.x.mul(0.08))), col = xs.floor();
+    const h = col.mul(12.9898).sin().mul(43758.5453).fract();
+    const s = q.y.mul(5.0).add(time.mul(speed)).add(h.mul(7.0)).fract();
+    const streak = smoothstep(0.0, 0.03, s).mul(oneMinus(smoothstep(0.03, 0.35, s))).mul(h.greaterThan(0.35).select(1.0, 0.0));
+    const line = oneMinus(xs.fract().sub(0.5).abs().mul(2.0)).pow(24.0);
+    m.colorNode = vec3(0.55, 0.62, 0.75).mul(streak.mul(line)).mul(rainU.flash.mul(3.0).add(0.08)).mul(RAINL.level);
+    const mesh = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, 34, 48, 1, true), m); mesh.renderOrder = 3; scene.add(mesh); return mesh;
+  }
+  const rainSheets = [rainSheet(14, 0.55, 220), rainSheet(28, 0.4, 340)];
+  rain.visible = false;
+
   // ---------------- braziers (Phase 5.2): antique bronze, modelled in Blender (scene/brazier.py) ----------------
   // Colour attribute (BrMask): R = baked AO, G = soot (inside of the bowl, over the lip), B = part.
   function bronzeMaterial() {
@@ -1442,13 +1504,21 @@ try {
     cmpEl.textContent = on ? 'After: real lightning (v06)' : 'Before: simple lightning (v05)'; cmpEl.classList.add('show');
     clearTimeout(cmpTimer); cmpTimer = setTimeout(() => cmpEl.classList.remove('show'), 1800);
   }
-  $('bStone').onclick = () => setRealLightning(!realLightning);
+  function setAtmosphere(on) {
+    atmosphere = on; scene.fogNode = on ? fog(HFOG.color, heightFogFactor) : null;
+    rain.visible = !on; nearRain.visible = on; for (const s of rainSheets) s.visible = on;
+    scene.traverse(o => { if (o.material) o.material.needsUpdate = true; });
+    $('bStone').textContent = ''; $('bStone').append(on ? 'Atmosphere (v07)' : 'Atmosphere (v06)', Object.assign(document.createElement('kbd'), { textContent: 'C' }));
+    cmpEl.textContent = on ? 'After: fog and rain (v07)' : 'Before: fog and rain (v06)'; cmpEl.classList.add('show');
+    clearTimeout(cmpTimer); cmpTimer = setTimeout(() => cmpEl.classList.remove('show'), 1800);
+  }
+  $('bStone').onclick = () => setAtmosphere(!atmosphere);
   $('bPerf').onclick = togglePerf;
   $('sound').onclick = () => { const on = sfx.toggle(); $('sound').textContent = on ? 'Sound on' : 'Sound off'; $('sound').classList.toggle('on', on); };
   addEventListener('keydown', e => {
     if (e.target.tagName === 'INPUT') return;
     const k = e.key.toLowerCase();
-    if (k === 'b') { if (DEMO && (DEMO_MODE === 'colonnade' || DEMO_MODE === 'brazier')) toggleBraziers(); else release(); } else if (k === 'l') triggerStrike(); else if (k === 'r') reset(); else if (k === 't') strikeTemple(true); else if (k === 'c') setRealLightning(!realLightning); else if (k === 'f') setLivingFire(!livingFire); else if (k === 'k') setLightmaps(!lmOn); else if (k === 'd') setDensity(DENS > 1 ? 1 : 10); else if (k === 'p') togglePerf();
+    if (k === 'b') { if (DEMO && (DEMO_MODE === 'colonnade' || DEMO_MODE === 'brazier')) toggleBraziers(); else release(); } else if (k === 'l') triggerStrike(); else if (k === 'r') reset(); else if (k === 't') strikeTemple(true); else if (k === 'c') setAtmosphere(!atmosphere); else if (k === 'j') setRealLightning(!realLightning); else if (k === 'f') setLivingFire(!livingFire); else if (k === 'k') setLightmaps(!lmOn); else if (k === 'd') setDensity(DENS > 1 ? 1 : 10); else if (k === 'p') togglePerf();
     else if (k === 'escape' && introT >= 0) endIntro();
   });
   const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
@@ -1608,7 +1678,10 @@ try {
     }
     mistTimer -= dt; if (mistTimer <= 0) { spawnMist(); mistTimer = 0.9; }
     const light = 1 + flash * 1.4;
-    HFOG.color.value.copy(scene.fog.color); simClock += dt; P_dt.value = dt; P_wind.value.copy(wind); P_fog.value = scene.fog.density;
+    HFOG.color.value.copy(scene.fog.color); RAINL.level.value = rainLevel;
+    for (const s of rainSheets) s.position.set(camera.position.x, camera.position.y + 4, camera.position.z);
+    braziers.forEach((b, i) => RAINL.brz[i].value.set(b.light.position.x, b.light.position.y, b.light.position.z, b.light.intensity * 0.12));
+    simClock += dt; P_dt.value = dt; P_wind.value.copy(wind); P_fog.value = scene.fog.density;
     for (const s of particleSystems) { if (s.lit) s.uLight.value = light; s.flush(renderer); }
     if (DEMO && introT < 0 && DEMO_MODE === 'impact') { demoTimer -= dt; if (demoTimer <= 0) { releaseBoulders(3, -52, -46); demoTimer = 9; } }
     if (demoDrift) { const s = Math.sin(time * 0.22); camera.position.set(DRIFT.p[0] + s * DRIFT.d[0], DRIFT.p[1] + s * DRIFT.d[1], DRIFT.p[2] + s * DRIFT.d[2]); controls.target.set(...DRIFT.t); camera.lookAt(controls.target); }
@@ -1633,7 +1706,7 @@ try {
     }
   });
   window.__storm = { ok: true, pieces: pieces.length, get boulders() { return boulders.length; }, get chunks() { return chunks.length; },
-    get disturbed() { return pieces.filter(p => p.kind !== 'static' && p.mesh.position.distanceTo(p.p0) > 0.6).length; }, skip: () => endIntro(), strikeTemple: () => strikeTemple(), sfx, renderer, setDensity, setGranite, setGround, setLightmaps, setLivingFire, FIRE, braziers, LIGHT, embers, setRealLightning, strikeTemple, scorches, get strike() { return strike; }, BU, get lmCool() { return LM_COOL.value; }, set lmCool(v) { LM_COOL.value = v; }, get lmWarm() { return LM_WARM.value; }, set lmWarm(v) { LM_WARM.value = v; }, toggleBraziers: () => toggleBraziers(), get demoDrift() { return demoDrift; }, set demoDrift(v) { demoDrift = v; }, get perf() { return window.__perf; }, introAt: t => { introT = t; }, release, camera, controls, dustBurst, flash: () => flash,
+    get disturbed() { return pieces.filter(p => p.kind !== 'static' && p.mesh.position.distanceTo(p.p0) > 0.6).length; }, skip: () => endIntro(), strikeTemple: () => strikeTemple(), sfx, renderer, setDensity, setGranite, setGround, setLightmaps, setLivingFire, FIRE, braziers, LIGHT, embers, setRealLightning, strikeTemple, scorches, setAtmosphere, HFOG, RAINL, get strike() { return strike; }, BU, get lmCool() { return LM_COOL.value; }, set lmCool(v) { LM_COOL.value = v; }, get lmWarm() { return LM_WARM.value; }, set lmWarm(v) { LM_WARM.value = v; }, toggleBraziers: () => toggleBraziers(), get demoDrift() { return demoDrift; }, set demoDrift(v) { demoDrift = v; }, get perf() { return window.__perf; }, introAt: t => { introT = t; }, release, camera, controls, dustBurst, flash: () => flash,
     get bpos() { return boulders.map(b => b.mesh.position.toArray().map(v => +v.toFixed(1))).concat(['sim', +simTime.toFixed(1), 'chunks', chunks.length]); },
     get disturbedNames() { return pieces.filter(p => p.kind !== 'static' && p.mesh.position.distanceTo(p.p0) > 0.6).map(p => p.mesh.name + ':' + p.mesh.position.distanceTo(p.p0).toFixed(1)); } };
 } catch (err) {
