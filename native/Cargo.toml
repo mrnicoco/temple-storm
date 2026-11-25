@@ -1,0 +1,14 @@
+[package]
+name = "temple_native"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", features = ["NSView", "NSResponder", "objc2-quartz-core"] }
+objc2-core-foundation = { version = "0.3.2", features = ["CFCGTypes"] }
+objc2-foundation = "0.3.2"
+objc2-metal = { version = "0.3.2", features = ["MTLDevice", "MTLCommandQueue", "MTLCommandBuffer", "MTLRenderCommandEncoder", "MTLRenderPass", "MTLTexture", "MTLPixelFormat", "MTLDrawable", "MTLCommandEncoder", "MTLTypes", "MTLResource", "MTLAllocation"] }
+objc2-quartz-core = { version = "0.3.2", features = ["CAMetalLayer", "CALayer", "objc2-metal"] }
+raw-window-handle = "0.6.2"
+winit = "0.30.13"
