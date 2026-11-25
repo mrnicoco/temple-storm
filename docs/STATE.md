@@ -7,7 +7,7 @@ Short, living status of the project. Update it every time a phase starts or clos
 | | |
 |---|---|
 | Latest validated version | `v10-showcase` (tag), folder `~/blender_bake_demo/temple_storm/v10_showcase/` |
-| Phase in progress | None |
+| Phase in progress | Phase 11 — Daybreak (`v11-daybreak`), branch `phase/11-daybreak` |
 | Next phase | None planned (see known limitations for follow-ups) |
 | Open decisions for the next phase | To be asked at the start of Phase 8 |
 | Public site | https://temple-storm.pages.dev (Cloudflare Pages project `temple-storm`, deployed from `site/` by `.github/workflows/deploy.yml`) |
@@ -58,6 +58,7 @@ Short, living status of the project. Update it every time a phase starts or clos
 | 2026-11-25 | 8 | Broken faces in **fresh, lighter, crystalline granite**; **large fragments break once more**; **all debris stays until Reset** (sleeping bodies, oldest frozen out of the simulation beyond a cap). |
 | 2026-11-25 | 9 | Grass **20-50 cm with occasional tall tufts**; **temple frozen** (boulders chip and bounce, nothing topples); **no optimisation pass first** (grass directly). |
 | 2026-11-25 | 10 | Intro as **one continuous flight** (<45 s, no clipping); beyond the map **near hills and far mountains**; free camera (WASD, arrows) **stops against the temple's stones**, kept in the map and above the ground. |
+| 2026-11-25 | 11 | Day: **morning after the storm** (wet ground, puddles, lifting mist, clearing clouds); **~20 s sunrise** (night, pink dawn, day) and **sunset then storm** back; braziers **die out with rising smoke**; **calm by day** (no automatic lightning or waves); toggle in the menu and `Y`. |
 
 ## Working setup
 
