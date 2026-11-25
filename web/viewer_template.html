@@ -391,7 +391,7 @@ try {
   // uniform veil (far rain). Mist pools in the plaza and the gully; the hill emerges. ?fogd= ?fogf= ?fogv= to try values.
   // Soft falloff (density halves every ~6 m, after review: no sharp fog line).
   const HFOG = { dens: uniform(+(PARAMS.get('fogd') ?? 0.016)), fall: uniform(+(PARAMS.get('fogf') ?? 0.12)), base: uniform(0.0),
-                 veil: uniform(+(PARAMS.get('fogv') ?? 0.009)), color: uniform(FOG.clone()) };
+                 veil: uniform(+(PARAMS.get('fogv') ?? 0.009)), color: uniform(FOG.clone()), dim: +(PARAMS.get('fogc') ?? 0.5) };
   const heightFogFactor = Fn(() => {
     const d = positionWorld.sub(cameraPosition), dist = d.length().max(0.001), rdy = d.y.div(dist);
     const a = HFOG.dens.mul(HFOG.fall.negate().mul(cameraPosition.y.sub(HFOG.base)).exp());
@@ -1685,7 +1685,7 @@ try {
     }
     mistTimer -= dt; if (mistTimer <= 0) { spawnMist(); mistTimer = 0.9; }
     const light = 1 + flash * 1.4;
-    HFOG.color.value.copy(scene.fog.color); RAINL.level.value = rainLevel;
+    HFOG.color.value.copy(scene.fog.color).multiplyScalar(HFOG.dim); RAINL.level.value = rainLevel;   // unlit night mist is as dark as the land
     for (const s of rainSheets) s.position.set(camera.position.x, camera.position.y + 4, camera.position.z);
     braziers.forEach((b, i) => RAINL.brz[i].value.set(b.light.position.x, b.light.position.y, b.light.position.z, b.light.intensity * 0.12));
     simClock += dt; P_dt.value = dt; P_wind.value.copy(wind); P_fog.value = scene.fog.density;
