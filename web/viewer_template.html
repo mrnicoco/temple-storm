@@ -908,6 +908,115 @@ try {
   const DRIPS = (await (await fetch(ASSET_BASE + 'drips.json', { cache: 'no-cache' })).json()).points;
   const drips = new GPUParticles(1500, { additive: true, stretch: 0.03, gravity: 9.8, drag: 0, order: 2 });
   if (!drips.sprite.parent) scene.add(drips.sprite);
+
+  // Ground and stone tops under the rain (Phase 7 review): terrain heights (physics grid) and the temple's tops (rain_occ).
+  const hTexData = new Uint16Array(T_N * T_N); for (let i = 0; i < hTexData.length; i++) hTexData[i] = THREE.DataUtils.toHalfFloat(grid[i]);
+  const hTex = new THREE.DataTexture(hTexData, T_N, T_N, THREE.RedFormat, THREE.HalfFloatType);
+  hTex.minFilter = hTex.magFilter = THREE.LinearFilter; hTex.needsUpdate = true;
+  const surfaceAt = (x, z) => {
+    const huv = vec2(x.add(T_HALF).div(T_STEP).add(0.5).div(T_N), z.add(T_HALF).div(T_STEP).add(0.5).div(T_N));
+    const ouv = vec2(x.add(OCC.half), z.add(OCC.half)).div(OCC.half * 2);
+    const inG = ouv.x.greaterThan(0.0).and(ouv.x.lessThan(1.0)).and(ouv.y.greaterThan(0.0)).and(ouv.y.lessThan(1.0));
+    return texture(hTex, huv).x.max(inG.select(texture(occTex, ouv).x.mul(OCC.hmax), -100.0));
+  };
+  const rainLit = P => RAINL.brz.map(b => { const L = b.xyz.sub(P); return b.w.mul(0.6).div(L.dot(L).add(0.5)); }).reduce((a, c) => a.add(c));
+
+  // Splashes (Phase 7 review): every near drop splashes where and when it reaches the surface below it: a crown ring that
+  // opens on the surface and three droplets thrown in arcs, for 0.13 s. Same seeds and fall as the drops (no separate particles).
+  const SPL_DUR = 0.13;
+  const splGeo = new THREE.BufferGeometry();
+  splGeo.setAttribute('position', nrGeo.attributes.position); splGeo.setAttribute('aSeed', nrGeo.attributes.aSeed);
+  splGeo.setAttribute('aCorner', nrGeo.attributes.aCorner); splGeo.setIndex(nrGeo.index);
+  const splMat = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, fog: false });
+  const splState = Fn(() => {
+    const H = float(NH), B = float(NB), S = nrSeed.w.mul(9.0);
+    const c = fmod(nrSeed.y.sub(time.mul(S)), H), ft = H.sub(c).div(S);
+    const wx = nrSeed.x.add(rainU.wind.x.mul(ft)), wz = nrSeed.z.add(rainU.wind.z.mul(ft));
+    const x = rainU.cam.x.add(fmod(wx.sub(rainU.cam.x).add(B.mul(0.5)), B)).sub(B.mul(0.5));
+    const z = rainU.cam.z.add(fmod(wz.sub(rainU.cam.z).add(B.mul(0.5)), B)).sub(B.mul(0.5));
+    const y = rainU.cam.y.sub(H.mul(0.4)).add(c), G = surfaceAt(x, z);
+    return vec4(x, G, z, G.sub(y).div(S));                               // w: seconds since the drop reached the surface
+  })();
+  const splActive = splState.w.greaterThanEqual(0.0).and(splState.w.lessThan(SPL_DUR)).select(1.0, 0.0);
+  const splC = splState.xyz.add(vec3(0.0, 0.005, 0.0)), splP = splState.w.div(SPL_DUR).clamp(0.0, 1.0);
+  const splLight = P => vec3(0.62, 0.68, 0.8).mul(0.6).add(vec3(1.0, 0.55, 0.25).mul(rainLit(P))).add(vec3(0.7, 0.78, 1.0).mul(rainU.flash.mul(2.0)));
+  const splFade = P => { const d = P.sub(cameraPosition).length(); return oneMinus(smoothstep(NB * 0.3, NB * 0.48, d)).mul(smoothstep(0.5, 1.5, d)); };
+  // 1) Crown: camera-facing, 8 thin spikes rising on the rim then falling back, 6 droplets thrown in parabolas, drawn as short
+  //    streaks along their motion (quad units: x -1..1, y 0..1 over 0.16 m).
+  const splSize = float(0.16).mul(nrSeed.w).mul(splActive);
+  const splRight = normalize(vec3(0.0, 1.0, 0.0).cross(cameraPosition.sub(splC)));
+  splMat.positionNode = splC.add(splRight.mul(nrCorner.x.mul(splSize))).add(vec3(0.0, 1.0, 0.0).mul(nrCorner.y.mul(splSize)));
+  {
+    const cx = varying(nrCorner.x), cy = varying(nrCorner.y), pr = varying(splP), P = varying(splC), sd = varying(nrSeed.x.add(nrSeed.z));
+    const hash = k => sd.mul(12.9898 + k * 7.31).sin().mul(43758.5453).fract();
+    let crown = float(0.0);
+    const rim = pr.mul(0.55).add(0.1);
+    for (let k = 0; k < 8; k++) {
+      const xk = float(k / 7 * 2 - 1).mul(rim), hk = oneMinus(pr.div(0.55)).max(0.0).mul(hash(k).mul(0.25).add(0.15));
+      crown = crown.max(smoothstep(0.03, 0.0, cx.sub(xk).abs()).mul(cy.lessThan(hk).select(1.0, 0.0)));
+    }
+    let drops = float(0.0);
+    for (let k = 0; k < 6; k++) {
+      const vx = float(k / 5 * 2 - 1).mul(hash(k + 10).mul(0.6).add(0.9)), vy = hash(k + 20).mul(1.6).add(1.6);
+      const tt = pr.mul(0.6);                                                // quad-time
+      const px = vx.mul(tt), py = vy.mul(tt).sub(tt.mul(tt).mul(4.5));
+      const qx = px.sub(vx.mul(0.05)), qy = py.sub(vy.sub(tt.mul(9.0)).mul(0.05));  // a little back along the motion: motion blur
+      const ab = vec2(px.sub(qx), py.sub(qy)), ap = vec2(cx.sub(qx), cy.sub(qy));
+      const h = ap.dot(ab).div(ab.dot(ab).max(0.00001)).clamp(0.0, 1.0);
+      drops = drops.max(smoothstep(0.035, 0.0, ap.sub(ab.mul(h)).length()).mul(py.greaterThan(0.0).select(1.0, 0.0)));
+    }
+    splMat.userData.base = splLight(P).mul(crown.mul(0.8).max(drops)).mul(oneMinus(pr.mul(0.5))).mul(splFade(P)).mul(RAINL.level);
+    splMat.colorNode = splMat.userData.base; additiveFogMats.push(splMat);
+  }
+  const splashes = new THREE.Mesh(splGeo, splMat); splashes.frustumCulled = false; splashes.renderOrder = 4; scene.add(splashes);
+  // 2) Ring: lying flat on the surface (perspective makes it an ellipse), spreading to ~7 cm and fading.
+  const ringMat = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, fog: false });
+  const ringR = float(0.075).mul(nrSeed.w).mul(splActive);
+  ringMat.positionNode = splC.add(vec3(nrCorner.x.mul(ringR), 0.0, nrCorner.y.mul(2.0).sub(1.0).mul(ringR)));
+  {
+    const cx = varying(nrCorner.x), cz = varying(nrCorner.y.mul(2.0).sub(1.0)), pr = varying(splP), P = varying(splC);
+    const r = vec2(cx, cz).length(), rr = pr.mul(0.85).add(0.1);
+    const ring = smoothstep(0.09, 0.0, r.sub(rr).abs()).mul(oneMinus(pr)).add(smoothstep(0.5, 0.0, r).mul(0.25).mul(oneMinus(pr.mul(2.0)).max(0.0)));
+    ringMat.userData.base = splLight(P).mul(ring).mul(splFade(P)).mul(RAINL.level);
+    ringMat.colorNode = ringMat.userData.base; additiveFogMats.push(ringMat);
+  }
+  const splashRings = new THREE.Mesh(splGeo, ringMat); splashRings.frustumCulled = false; splashRings.renderOrder = 4; scene.add(splashRings);
+
+  // Far drops (Phase 7 review): the same drops as up close from ~14 to 70 m (same speed, wind and lighting), finer and
+  // sparser, cross-fading with the near layer. They replace the parallax rain curtains.
+  const NFR = 14000, FRB = 140, FRH = 30;
+  const frGeo = new THREE.BufferGeometry();
+  { const seed = new Float32Array(NFR * 16), corner = new Float32Array(NFR * 8), idx = new Uint32Array(NFR * 6);
+    for (let i = 0; i < NFR; i++) { const x = Math.random() * FRB, y = Math.random() * FRH, z = Math.random() * FRB, k = rand(0.7, 1.3);
+      for (let c = 0; c < 4; c++) { seed.set([x, y, z, k], (i * 4 + c) * 4); corner.set([c % 2 ? 1 : -1, c < 2 ? 0 : 1], (i * 4 + c) * 2); }
+      idx.set([i * 4, i * 4 + 1, i * 4 + 3, i * 4, i * 4 + 3, i * 4 + 2], i * 6); }
+    frGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(NFR * 12), 3));
+    frGeo.setAttribute('aSeed', new THREE.BufferAttribute(seed, 4)); frGeo.setAttribute('aCorner', new THREE.BufferAttribute(corner, 2));
+    frGeo.setIndex(new THREE.BufferAttribute(idx, 1)); }
+  const frMat = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, fog: false });
+  const frCenter = Fn(() => {
+    const H = float(FRH), B = float(FRB), S = nrSeed.w.mul(9.0);
+    const c = fmod(nrSeed.y.sub(time.mul(S)), H), ft = H.sub(c).div(S);
+    const wx = nrSeed.x.add(rainU.wind.x.mul(ft)), wz = nrSeed.z.add(rainU.wind.z.mul(ft));
+    const x = rainU.cam.x.add(fmod(wx.sub(rainU.cam.x).add(B.mul(0.5)), B)).sub(B.mul(0.5));
+    const z = rainU.cam.z.add(fmod(wz.sub(rainU.cam.z).add(B.mul(0.5)), B)).sub(B.mul(0.5));
+    return vec3(x, rainU.cam.y.sub(H.mul(0.3)).add(c), z);
+  })();
+  const frVel = vec3(rainU.wind.x, nrSeed.w.mul(-9.0), rainU.wind.z), frDir = normalize(frVel);
+  const frSide = normalize(frDir.cross(normalize(cameraPosition.sub(frCenter))));
+  frMat.positionNode = frCenter.add(frDir.mul(frVel.length().mul(0.045).mul(nrCorner.y.sub(0.5))))
+    .add(frSide.mul(float(0.002).add(cameraPosition.sub(frCenter).length().mul(0.0005)).mul(nrCorner.x)));
+  {
+    const P = varying(frCenter), cx = varying(nrCorner.x), cy = varying(nrCorner.y);
+    const ouv = vec2(P.x.add(OCC.half), P.z.add(OCC.half)).div(OCC.half * 2);
+    const inGrid = ouv.x.greaterThan(0.0).and(ouv.x.lessThan(1.0)).and(ouv.y.greaterThan(0.0)).and(ouv.y.lessThan(1.0));
+    const sheltered = inGrid.and(P.y.lessThan(texture(occTex, ouv).x.mul(OCC.hmax))).select(0.0, 1.0);
+    const d = P.sub(cameraPosition).length(), fade = smoothstep(13.0, 18.0, d).mul(oneMinus(smoothstep(55.0, 70.0, d)));
+    frMat.userData.base = vec3(1.0, 0.55, 0.25).mul(rainLit(P)).add(vec3(0.55, 0.62, 0.75).mul(rainU.flash.mul(2.2).add(0.05)))
+      .mul(oneMinus(cx.abs()).mul(cy.mul(3.14159).sin())).mul(fade).mul(sheltered).mul(RAINL.level).mul(0.7);
+    frMat.colorNode = frMat.userData.base; additiveFogMats.push(frMat);
+  }
+  const farRain = new THREE.Mesh(frGeo, frMat); farRain.frustumCulled = false; farRain.renderOrder = 4; scene.add(farRain);
   // Mid-distance layers: thin streaks scrolling on two cylinders around the camera (parallax); the fog fades them.
   function rainSheet(radius, speed, cols) {
     // Additive: no scene fog (it would ADD the fog colour behind the layer: a visible boundary 14 / 28 m from the camera);
@@ -923,6 +1032,7 @@ try {
     const mesh = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, 34, 48, 1, true), m); mesh.renderOrder = 3; scene.add(mesh); return mesh;
   }
   const rainSheets = [rainSheet(14, 0.55, 220), rainSheet(28, 0.4, 340)];
+  for (const s of rainSheets) s.visible = false;                         // replaced by the far drops (Phase 7 review)
   rain.visible = false;
 
   // ---------------- braziers (Phase 5.2): antique bronze, modelled in Blender (scene/brazier.py) ----------------
@@ -1693,7 +1803,7 @@ try {
   }
   function setAtmosphere(on) {
     atmosphere = on; scene.fogNode = on ? volFogNode : null; setGroundVolFog(on); skyMat.fog = on;
-    rain.visible = !on; nearRain.visible = on; for (const s of rainSheets) s.visible = on;
+    rain.visible = !on; nearRain.visible = on; splashes.visible = on; splashRings.visible = on; farRain.visible = on; for (const s of rainSheets) s.visible = false;
     scene.traverse(o => { if (o.material) o.material.needsUpdate = true; });
     $('bStone').textContent = ''; $('bStone').append(on ? 'Atmosphere (v07)' : 'Atmosphere (v06)', Object.assign(document.createElement('kbd'), { textContent: 'C' }));
     cmpEl.textContent = on ? 'After: fog and rain (v07)' : 'Before: fog and rain (v06)'; cmpEl.classList.add('show');
@@ -1860,7 +1970,7 @@ try {
     { const sb = braziers[shadowTurn++ % braziers.length]; if (sb.light.castShadow) sb.light.shadow.needsUpdate = true; }   // brazier shadows: one per frame, in turn
     if (livingFire && braziersOn) bloomPass.strength.value = 0.55 * (0.85 + 0.15 * (braziers[0].fl + braziers[1].fl) / 2);   // bloom breathes with the fire
     const splashes = Math.floor(rainLevel * 70 * dt * 60 / 2 * (DENS > 1 ? 6 : 1));
-    for (let i = 0; i < splashes; i++) {
+    for (let i = 0; i < (atmosphere ? 0 : splashes); i++) {             // v06 only: v07 drops splash where they land
       const a = rand(0, 6.283), d = Math.sqrt(Math.random()) * 26, x = camera.position.x + Math.cos(a) * d, z = camera.position.z + Math.sin(a) * d;
       splash.emit(x, heightAt(x, z) + 0.04, z, rand(-0.4, 0.4), rand(0.6, 1.4), rand(-0.4, 0.4), 0.22, 0.1, 0.05, 0.35, 0.4, 0.5, 0.6);
     }
