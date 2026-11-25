@@ -112,7 +112,7 @@ const DEMO_MODE = PARAMS.get('demo') || 'ground';            // ?demo (stone clo
 
 const DATA = { glb: '__GLB__', granite: '__TEX_GRANITE__', graniteRH: '__TEX_GRANITE_RH__', weather: '__TEX_WEATHER__', lime: '__TEX_LIME__', limeRH: '__TEX_LIME_RH__',
   grass: '__TEX_GRASS__', grassRH: '__TEX_GRASS_RH__', dirt: '__TEX_DIRT__', dirtRH: '__TEX_DIRT_RH__',
-  scree: '__TEX_SCREE__', screeRH: '__TEX_SCREE_RH__', rock: '__TEX_ROCK__', rockRH: '__TEX_ROCK_RH__', splat: '__TEX_SPLAT__', hollow: '__TEX_HOLLOW__',
+  scree: '__TEX_SCREE__', screeRH: '__TEX_SCREE_RH__', rock: '__TEX_ROCK__', rockRH: '__TEX_ROCK_RH__', splat: '__TEX_SPLAT__', hollow: '__TEX_HOLLOW__', cliffDetail: '__TEX_CLIFF_DETAIL__',
   scan: { coastal_cliff_01: ['__TEX_SCAN_COASTAL_CLIFF_01_DIFF__', '__TEX_SCAN_COASTAL_CLIFF_01_NOR__'], coastal_cliff_02: ['__TEX_SCAN_COASTAL_CLIFF_02_DIFF__', '__TEX_SCAN_COASTAL_CLIFF_02_NOR__'], mountainside: ['__TEX_SCAN_MOUNTAINSIDE_DIFF__', '__TEX_SCAN_MOUNTAINSIDE_NOR__'] } };
 const T_SIZE = 130, T_N = 161, T_HALF = T_SIZE / 2, T_STEP = T_SIZE / (T_N - 1);
 const T_FN = 641, T_SUB = 4, T_FSTEP = T_SIZE / (T_FN - 1);   // fine render grid (Phase 3); every 4th vertex is a physics grid point
@@ -582,15 +582,20 @@ try {
   const groundMat = groundMaterial();
 
   // ---------------- escarpment face (Phase 3): the cliff's own look, blended into the ground at its foot and rim ----------------
+  const cliffDetailTex = await loadTex(DATA.cliffDetail, 'cliff_detail_h.png', false);       // real rock relief from a scan
+  cliffDetailTex.wrapS = cliffDetailTex.wrapT = THREE.MirroredRepeatWrapping; cliffDetailTex.needsUpdate = true;   // seamless by construction
   function faceMaterial() {
     const m = new THREE.MeshStandardNodeMaterial();
     const wp = positionWorld, s = float(1 / 1.6), vc = vertexColor();   // vc: R = AO, G = talus blend, B = rim blend
     const col = triplanarTextures(texture(limeTex), null, null, s, wp, normalWorld).xyz;
     const rhS = triplanarTextures(texture(limeRHTex), null, null, s, wp, normalWorld);
     const wtr = triplanarTextures(texture(weatherTex), null, null, float(0.35), wp, normalWorld);
-    let c = col.mul(mix(vec3(0.72, 0.7, 0.66), vec3(1.0, 0.98, 0.94), wtr.x));                       // broad dark patina
-    const runoff = smoothstep(0.3, 0.8, mx_noise_float(vec3(wp.x.mul(2.0), wp.y.mul(0.1), wp.z.mul(2.0))).mul(0.5).add(0.5));
-    c = c.mul(oneMinus(runoff.mul(0.45)));                                                             // runoff streaks
+    const fuv = vec2(wp.y, wp.x.add(wp.z)).div(4.0);                                                    // sideways, strata horizontal
+    const rockC = texture(gTex.rock, fuv).xyz.mul(vec3(...GROUND_TINT.rock)), rockRH = texture(gTex.rockRH, fuv);
+    const detail = texture(cliffDetailTex, vec2(wp.x.add(wp.z), wp.y).div(6.0)).x;
+    let c = mix(col, rockC, 0.6).mul(mix(vec3(0.72, 0.7, 0.66), vec3(1.0, 0.98, 0.94), wtr.x));       // crisp fractures + broad patina
+    const runoff = smoothstep(0.55, 0.85, mx_noise_float(vec3(wp.x.mul(2.0), wp.y.mul(0.1), wp.z.mul(2.0))).mul(0.5).add(0.5));
+    c = c.mul(oneMinus(runoff.mul(0.2)));                                                             // runoff streaks
     const scree = texture(gTex.scree, vec2(wp.x.add(wp.z), wp.y).div(GROUND_TILE.scree)).xyz.mul(vec3(...GROUND_TINT.scree));
     const rimGround = texture(gTex.grass, wp.xz.div(GROUND_TILE.grass)).xyz;
     c = mix(c, scree, vc.y.mul(0.85));                                                                 // foot: into the talus
@@ -598,7 +603,7 @@ try {
     m.colorNode = c.mul(vc.x);
     m.roughnessNode = tclamp(rhS.x.add(0.05), 0.8, 1.0);
     m.metalnessNode = float(0);
-    m.normalNode = bumpFrom(rhS.y.mul(1.2), 1.6);
+    m.normalNode = bumpFrom(rhS.y.mul(0.4).add(rockRH.y.mul(0.6)).add(detail.mul(1.5)), 1.6);       // grain + fractures + scanned relief
     return m;
   }
   const faceMat = faceMaterial();

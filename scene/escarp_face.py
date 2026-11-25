@@ -59,9 +59,9 @@ def _face(name, x0, x1, seed):
             bed = noise.fractal(Vector((x * 0.08, zz * 0.9, seed)), 1.0, 2.0, 3) * 0.5 + 0.5          # soft bedding (horizontal)
             butt = noise.fractal(Vector((x * 0.05, 0.0, seed + 3.0)), 1.0, 2.0, 3) * 0.5 + 0.5          # buttresses / recesses
             joint = 1.0 - abs(noise.noise(Vector((x * 0.18, zz * 0.03, seed + 7.0))))                 # rounded vertical joints
-            P = 0.15 + 0.35 * bed * butt + 0.2 * butt - 0.25 * max(0.0, joint - 0.85) / 0.15
-            P += (noise.fractal(Vector((x * 0.6, z * 0.6, seed + 11.0)), 1.0, 2.0, 3) * 0.5 + 0.5) * 0.12
-            P = max(0.0, P) * ends * (1.0 - _sstep(ztop - 1.0, ztop, z))
+            P = 0.2 + 0.9 * bed ** 1.6 * (0.5 + butt) + 0.5 * butt - 0.6 * max(0.0, joint - 0.82) / 0.18   # ledges, buttresses, joints
+            P += (noise.fractal(Vector((x * 0.6, z * 0.6, seed + 11.0)), 1.0, 2.0, 3) * 0.5 + 0.5) * 0.2
+            P = max(0.0, P) * ends * (1.0 - _sstep(ztop - 1.0, ztop, z)) * _sstep(zta - 0.5, zta + 1.5, z)   # flush with the wall at the talus
             V.append(tuple(Vector((x, ye - 0.08, z)) + n * P))
             BL.append((0.0, 1.0 - _sstep(zta, zta + 1.2, z), _sstep(ztop - 0.8, ztop, z)))
         for k in range(1, LIP + 1):                             # curl back over the rim and sink into the plateau
