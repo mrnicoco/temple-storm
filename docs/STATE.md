@@ -50,6 +50,7 @@ Short, living status of the project. Update it every time a phase starts or clos
 | 2026-11-25 | 5 | After review: storm night with the **moon fully hidden** (faint diffuse glow); **braziers are the main light**; braziers **modelled in Blender**; flames from a **Blender fire simulation flipbook**; Phase 5 extended in steps 5.1 to 5.5 (docs/PLAN.md). |
 | 2026-11-25 | 6 | Temple struck about every 20 s; burns kept until Reset (at most 20); automatic slow motion on `T` strikes. |
 | 2026-11-25 | 7 | **Ray-marched volumetric light** (shafts between columns, 2-4 ms accepted), **fixed resolution** (no dynamic scaling), **screen-space reflections** on puddles. Work in steps 7.1 (fog, rain) to 7.5, each reviewed. |
+| 2026-11-25 | 7 | Volumetric light rebuilt on a **froxel grid** (Wronski/Hillaire) after the fog-boundary review; dosage scat 0.6, rain mist 0.08. **SSR kept** for puddles despite ~7.5 ms (MRT cost), user's choice over a planar or analytic fallback. |
 
 ## Working setup
 
