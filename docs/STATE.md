@@ -7,7 +7,7 @@ Short, living status of the project. Update it every time a phase starts or clos
 | | |
 |---|---|
 | Latest validated version | `v08-fracture` (tag), folder `~/blender_bake_demo/temple_storm/v08_fracture/` |
-| Phase in progress | None |
+| Phase in progress | Phase 9 — Impacts and grass (`v09-impacts-grass`), branch `phase/09-impacts-grass` |
 | Next phase | Phase 9 (see docs/PLAN.md) |
 | Open decisions for the next phase | To be asked at the start of Phase 8 |
 | Public site | https://temple-storm.pages.dev (Cloudflare Pages project `temple-storm`, deployed from `site/` by `.github/workflows/deploy.yml`) |
