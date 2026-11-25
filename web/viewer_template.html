@@ -1499,16 +1499,33 @@ try {
       const ix = Math.floor(gx), iz = Math.floor(gz), fx = gx - ix, fz = gz - iz, h = (i, j) => { const k = fineIdx[j * T_FN + i]; return k >= 0 ? tpos.getY(k) : heightAt(x, z); };
       return lerp(lerp(h(ix, iz), h(ix + 1, iz), fx), lerp(h(ix, iz + 1), h(ix + 1, iz + 1), fx), fz);
     };
-    const _gv = new THREE.Vector3();
-    for (const p of pieces) if (p.kind !== 'static') {
-      p.body.sleep(); p.prevV.set(0, 0, 0); syncMesh(p);
-      if (!templeFrozen) continue;
-      p.body.setBodyType(RAPIER.RigidBodyType.Fixed, false);                                     // Phase 9/10: frozen where they settled
-      p.mesh.updateMatrixWorld(true);
-      const pos = p.mesh.geometry.attributes.position; let gap = Infinity;
-      for (let v = 0; v < pos.count; v++) { _gv.fromBufferAttribute(pos, v).applyMatrix4(p.mesh.matrixWorld); gap = Math.min(gap, _gv.y - fineH(_gv.x, _gv.z)); }
-      if (gap > 0.01 && gap < 0.6) { const q = p.body.translation(); p.body.setTranslation({ x: q.x, y: q.y - gap + 0.005, z: q.z }, false); syncMesh(p); }
+    // Settle the frozen pieces onto what they really rest on (Phase 10 review): physics uses boxes for stones and a coarse
+    // heightfield, so pieces hover. From the lowest piece up, the underside vertices look straight down for the first visible
+    // surface (fine terrain, or the true mesh of a nearby stone or of a piece already placed); the piece drops by the smallest gap.
+    const _gv = new THREE.Vector3(), _down = new THREE.Vector3(0, -1, 0), _rc = new THREE.Raycaster(), _bb = new THREE.Box3(), _bb2 = new THREE.Box3();
+    for (const p of pieces) if (p.kind !== 'static') { p.body.sleep(); p.prevV.set(0, 0, 0); syncMesh(p); p.mesh.updateMatrixWorld(true); }
+    if (templeFrozen) {
+      const loose = pieces.filter(p => p.kind !== 'static').map(p => ({ p, bb: _bb.setFromObject(p.mesh).clone() })).sort((u, w) => u.bb.min.y - w.bb.min.y);
+      const placed = pieces.filter(p => p.kind === 'static').map(p => { p.mesh.updateMatrixWorld(true); return { p, bb: new THREE.Box3().setFromObject(p.mesh) }; });
+      let lowered = 0;
+      for (const L of loose) {
+        const p = L.p; p.body.setBodyType(RAPIER.RigidBodyType.Fixed, false);
+        const near = placed.filter(S => S.bb.max.y <= L.bb.min.y + 0.35 && S.bb.min.x < L.bb.max.x + 0.05 && S.bb.max.x > L.bb.min.x - 0.05 && S.bb.min.z < L.bb.max.z + 0.05 && S.bb.max.z > L.bb.min.z - 0.05).map(S => S.p.mesh);
+        const pos = p.mesh.geometry.attributes.position, band = L.bb.min.y + Math.max(0.05, (L.bb.max.y - L.bb.min.y) * 0.12);
+        let gap = Infinity, n = 0; const step = Math.max(1, Math.floor(pos.count / 400));
+        for (let v = 0; v < pos.count; v += step) {
+          _gv.fromBufferAttribute(pos, v).applyMatrix4(p.mesh.matrixWorld); if (_gv.y > band) continue; n++;
+          let sup = fineH(_gv.x, _gv.z);
+          if (near.length) { _rc.set(_gv.clone().setY(_gv.y + 0.02), _down); _rc.far = 2; const hit = _rc.intersectObjects(near, false)[0]; if (hit) sup = Math.max(sup, hit.point.y); }
+          gap = Math.min(gap, _gv.y - sup);
+        }
+        if (n && gap > 0.008 && gap < 0.8) { const q = p.body.translation(); p.body.setTranslation({ x: q.x, y: q.y - gap + 0.004, z: q.z }, false); syncMesh(p); p.mesh.updateMatrixWorld(true); lowered++; }
+        placed.push({ p, bb: new THREE.Box3().setFromObject(p.mesh) });
+      }
+      console.info('frozen pieces settled onto their visible support:', lowered, 'of', loose.length);
+      window.__settled = { lowered, of: loose.length };
     }
+
   }
   function syncMesh(o) { const t = o.body.translation(), r = o.body.rotation(); o.mesh.position.set(t.x, t.y, t.z); o.mesh.quaternion.set(r.x, r.y, r.z, r.w); }
 
