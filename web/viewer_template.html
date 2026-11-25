@@ -75,7 +75,7 @@ body.free #hint{opacity:1}
     <button class="b" id="bStrike">Lightning<kbd>L</kbd></button>
     <button class="b" id="bReset">Reset ruins<kbd>R</kbd></button>
     <button class="b" id="bTemple" style="grid-column:1/-1">Strike the temple<kbd>T</kbd></button>
-    <button class="b" id="bStone">Real lightning (v06)<kbd>C</kbd></button>
+    <button class="b" id="bStone">Atmosphere (v07)<kbd>C</kbd></button>
     <button class="b" id="bDensity">Dense particles<kbd>D</kbd></button>
     <button class="b" id="bPerf">Stats<kbd>P</kbd></button>
     <button class="b" id="bReplay" style="grid-column:1/-1">Replay flythrough</button>
@@ -97,9 +97,10 @@ import { Fn, If, uniform, float, int, vec2, vec3, vec4, ivec2, uv, time, attribu
   positionLocal, positionView, normalize, mix, smoothstep, saturate, exp, pow, dot, floor, oneMinus, select, sin, fract,
   textureLoad, pass, renderOutput, convertToTexture, screenUV, mx_fractal_noise_float, cameraViewMatrix, varying,
   texture, triplanarTextures, bumpMap, lights as lightsOf, exp2, normalMap, vertexColor, normalLocal, abs, length, mx_noise_float, mx_worley_noise_float, normalView, positionWorld, normalWorld, cameraPosition,
-  atan, viewportSharedTexture,
+  atan, viewportSharedTexture, mrt, packNormalToRGB, unpackRGBToNormal, blendColor, sample, Loop, textureStore, texture3D, ivec3, output, cameraProjectionMatrix, log, fog,
   clamp as tclamp, max as tmax, min as tmin } from 'three/tsl';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
+import { ssr } from 'three/addons/tsl/display/SSRNode.js';
 import { softParticles } from 'three/addons/tsl/utils/SoftParticles.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -110,7 +111,7 @@ import * as RAPIER_NS from 'rapier';
 const RAPIER = RAPIER_NS.default ?? RAPIER_NS;
 const PARAMS = new URLSearchParams(location.search);
 const DEMO = PARAMS.has('demo');
-const DEMO_MODE = PARAMS.get('demo') || 'strike';            // ?demo (stone close-up) or ?demo=impact
+const DEMO_MODE = PARAMS.get('demo') || 'rain';            // ?demo (stone close-up) or ?demo=impact
 
 // Where the scene and textures live when they are not embedded: '../build/' in development; a version folder's
 // build (tools/build_version.py) sets it to 'assets/' (from v04, each file under the 25 MiB per-file limit).
@@ -387,6 +388,70 @@ try {
   const FOG = new THREE.Color('#1c2430');
   scene.fog = new THREE.FogExp2(FOG.clone(), 0.017);
   scene.background = FOG.clone();
+  // Height fog (Phase 7): density dens * exp(-fall * (y - base)), integrated exactly along each view ray, plus a thin
+  // uniform veil (far rain). Mist pools in the plaza and the gully; the hill emerges. ?fogd= ?fogf= ?fogv= to try values.
+  const HFOG = { dens: uniform(+(PARAMS.get('fogd') ?? 0.025)), fall: uniform(+(PARAMS.get('fogf') ?? 0.3)), base: uniform(0.0),
+                 veil: uniform(+(PARAMS.get('fogv') ?? 0.004)), color: uniform(FOG.clone()), dim: +(PARAMS.get('fogc') ?? 1.0) };
+  const heightFogFactor = Fn(() => {
+    const d = positionWorld.sub(cameraPosition), dist = d.length().max(0.001), rdy = d.y.div(dist);
+    const a = HFOG.dens.mul(HFOG.fall.negate().mul(cameraPosition.y.sub(HFOG.base)).exp());
+    const k = HFOG.fall.mul(rdy);
+    const integ = k.abs().lessThan(0.001).select(a.mul(dist), a.mul(oneMinus(k.negate().mul(dist).exp())).div(k));
+    return oneMinus(integ.add(HFOG.veil.mul(dist)).negate().exp());
+  })();
+  scene.fogNode = fog(HFOG.color, heightFogFactor);
+  const additiveFogMats = [];                                             // additive materials: transmittance only (fade to black)
+  // ---------------- wet surfaces (Phase 7.3) ----------------
+  // Wet stone darkens (water fills the pores) and turns glossy (a smooth film). Sheltered upward faces stay dry (the rain
+  // occlusion map: no rain under the architraves); vertical faces get wet anyway (wind-slanted rain) and carry run-off streaks.
+  const OCCE = await (await fetch(ASSET_BASE + 'rain_occ.json', { cache: 'no-cache' })).json();
+  const occTexE = await new THREE.TextureLoader().loadAsync(ASSET_BASE + 'rain_occ.png');
+  occTexE.wrapS = occTexE.wrapT = THREE.ClampToEdgeWrapping; occTexE.colorSpace = THREE.NoColorSpace;
+  const WET = uniform(1.0);
+  const wetAt = (shelter = true) => {
+    const P = positionWorld, up = normalWorld.y.clamp(0.0, 1.0);
+    let w = WET.mul(mix(float(0.6), float(1.0), up));
+    if (shelter) {
+      const ouv = vec2(P.x.add(OCCE.half), P.z.add(OCCE.half)).div(OCCE.half * 2);
+      const inG = ouv.x.greaterThan(0.0).and(ouv.x.lessThan(1.0)).and(ouv.y.greaterThan(0.0)).and(ouv.y.lessThan(1.0));
+      const covered = inG.and(P.y.lessThan(texture(occTexE, ouv).x.mul(OCCE.hmax).sub(0.2))).select(1.0, 0.0);
+      w = w.mul(oneMinus(covered.mul(smoothstep(0.3, 0.8, up)).mul(0.9)));
+    }
+    return w;
+  };
+  const streaksAt = () => {
+    const P = positionWorld;
+    return smoothstep(0.55, 0.85, mx_noise_float(vec3(P.x.mul(7.0).add(P.z.mul(7.0)), P.y.mul(0.35), P.z.mul(3.0))).mul(0.5).add(0.5))
+      .mul(oneMinus(normalWorld.y.abs())).mul(WET);
+  };
+  // Rain ripples on puddles (Phase 7.4): two layers of cells; in each, a drop lands every ~0.8 s at a random point and its
+  // ring spreads and fades. Procedural (no texture: the ground shader is at the 16-sampler limit). Returns a height.
+  const ripples = (P) => {
+    let h = float(0.0);
+    for (const [sc, sp] of [[3.0, 0.0], [4.3, 0.37]]) {
+      const q = P.xz.mul(sc), cell = q.floor(), f = q.fract();
+      const rnd = vec2(cell.dot(vec2(12.9898, 78.233)).sin().mul(43758.5453).fract(), cell.dot(vec2(39.346, 11.135)).sin().mul(24634.6345).fract());
+      const ph = time.mul(1.25).add(rnd.x.mul(7.0)).add(sp).fract();
+      const d = f.sub(rnd.mul(0.6).add(0.2)).length(), r = ph.mul(0.45), e = d.sub(r);
+      h = h.add(e.mul(40.0).sin().mul(e.abs().mul(-25.0).exp()).mul(oneMinus(ph)).mul(rnd.y.lessThan(WET.mul(0.9)).select(1.0, 0.0)));
+    }
+    return h;
+  };
+  const waterFresnel = () => oneMinus(normalView.dot(positionView.normalize().negate()).clamp(0.0, 1.0)).pow(4.0).mul(0.85).add(0.15);
+  const applyWet = (m, k = 1.0, shelter = true, puddles = false) => {
+    const w = wetAt(shelter).mul(k), s = streaksAt();
+    m.colorNode = m.colorNode.mul(mix(float(1.0), float(0.6), w)).mul(oneMinus(s.mul(0.15)));
+    m.roughnessNode = mix(m.roughnessNode, float(0.12), w.mul(0.8).add(s.mul(0.15)).clamp(0.0, 0.95));
+    if (puddles) {                                                     // water films on flat, open slabs
+      const pd = smoothstep(0.62, 0.8, mx_noise_float(vec3(positionWorld.xz.mul(0.55), 2.0)).mul(0.5).add(0.5))
+        .mul(smoothstep(0.92, 0.99, normalWorld.y)).mul(wetAt(shelter));
+      m.colorNode = m.colorNode.mul(mix(float(1.0), float(0.55), pd));
+      m.roughnessNode = mix(m.roughnessNode, float(0.03), pd);
+      m.normalNode = bumpFrom(ripples(positionWorld).mul(pd).mul(0.021), 1.0).normalize().add(m.normalNode).normalize();
+      m.userData.puddle = pd;
+      m.mrtNode = mrt({ refl: vec2(pd.mul(waterFresnel()), m.roughnessNode) });             // SSR mask (Phase 7.4)
+    }
+  };
 
   const camera = new THREE.PerspectiveCamera(38, innerWidth / innerHeight, 0.1, 700);
   const controls = new OrbitControls(camera, renderer.domElement);
@@ -513,6 +578,7 @@ try {
     m.roughnessNode = tclamp(float(0.8).add(rough.mul(0.12)).add(grime.mul(0.06)).add(lichen.mul(0.05)).sub(wear.mul(0.04)), 0.7, 0.98);
     m.metalnessNode = float(0);
     m.normalNode = bumpFrom(relief, 1.2);
+    applyWet(m, 1.0, true, true);                                                        // Phase 7.3 wet, 7.4 puddles
     return m;
   }
   const stoneMat = graniteMaterial();
@@ -547,6 +613,7 @@ try {
       const coarse = triplanarTextures(texture(limeRHTex), null, null, s.mul(0.3)).y;
       m.normalNode = bumpFrom(rhS.y.mul(0.7).add(coarse.mul(1.2)), 1.8);
     }
+    applyWet(m, 1.0, false);                                                             // Phase 7.3
     return m;
   }
   const rockMat = limestoneMaterial(), chunkMat = limestoneMaterial({ fresh: true }), cliffMat = limestoneMaterial({ streaks: true });
@@ -602,7 +669,15 @@ try {
     m.colorNode = col.mul(vertexColor().w);                                             // AO baked in Blender (vertex alpha)
     m.roughnessNode = tclamp(rough, 0.35, 1.0);
     m.metalnessNode = float(0);
-    m.normalNode = bumpFrom(height.mul(0.7).mul(oneMinus(mud.mul(0.7))), 1.0);
+    // Puddles (Phase 7.4): water collects where the mud is deep and the detail low; dark, smooth, rippled by the rain.
+    const pudPatch = smoothstep(0.58, 0.74, mx_noise_float(vec3(positionWorld.xz.mul(0.32), 5.0)).mul(0.5).add(0.5)).mul(k[1].add(k[0].mul(0.4)));   // standing water on flat dirt
+    const pud = tmax(smoothstep(0.15, 0.42, mud.sub(height.mul(0.3))), pudPatch).mul(WET).mul(smoothstep(0.85, 0.97, normalWorld.y));
+    m.normalNode = bumpFrom(mix(height.mul(0.7).mul(oneMinus(mud.mul(0.7))), ripples(positionWorld).mul(0.021), pud), 1.0);
+    applyWet(m, 0.6, false);                                                             // Phase 7.3 (no shelter map: 16-sampler limit)
+    m.colorNode = m.colorNode.mul(mix(float(1.0), float(0.4), pud));
+    m.roughnessNode = mix(m.roughnessNode, float(0.03), pud);
+    m.userData.puddle = pud;
+    m.mrtNode = mrt({ refl: PARAMS.get('ssrdbg') === 'force' ? vec2(1.0, 0.5) : vec2(pud.mul(waterFresnel()), m.roughnessNode) });   // SSR mask (Phase 7.4)
     return m;
   }
   const groundMat = groundMaterial();
@@ -781,6 +856,190 @@ try {
   rainMat.colorNode = vec3(0.55, 0.62, 0.75).mul(rainU.flash.mul(4.0).add(1.0));
   const rain = new THREE.LineSegments(rainGeo, rainMat); rain.frustumCulled = false; rain.renderOrder = 4; scene.add(rain);
 
+  // ---------------- rain (Phase 7): near streaks, mid-distance layers, far veil in the fog ----------------
+  // Near drops are camera-facing ribbons stretched along their velocity (motion blur), nearly invisible against the dark sky,
+  // bright when backlit by the braziers (forward scattering) or during lightning, hidden under the architraves (rain_occ).
+  let atmosphere = true;                                                     // C: v06 fog and rain
+  const OCC = await (await fetch(ASSET_BASE + 'rain_occ.json', { cache: 'no-cache' })).json();
+  const occTex = await loadTex('', 'rain_occ.png', false); occTex.wrapS = occTex.wrapT = THREE.ClampToEdgeWrapping; occTex.needsUpdate = true;
+  const RAINL = { brz: [0, 1].map(() => uniform(new THREE.Vector4(0, -100, 0, 0))), level: uniform(0.8) };
+  const NR = 9000, NB = 34, NH = 22;
+  const nrGeo = new THREE.BufferGeometry();
+  { const seed = new Float32Array(NR * 16), corner = new Float32Array(NR * 8), idx = new Uint32Array(NR * 6);
+    for (let i = 0; i < NR; i++) { const x = Math.random() * NB, y = Math.random() * NH, z = Math.random() * NB, k = rand(0.7, 1.3);
+      for (let c = 0; c < 4; c++) { seed.set([x, y, z, k], (i * 4 + c) * 4); corner.set([c % 2 ? 1 : -1, c < 2 ? 0 : 1], (i * 4 + c) * 2); }
+      idx.set([i * 4, i * 4 + 1, i * 4 + 3, i * 4, i * 4 + 3, i * 4 + 2], i * 6); }
+    nrGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(NR * 12), 3));
+    nrGeo.setAttribute('aSeed', new THREE.BufferAttribute(seed, 4)); nrGeo.setAttribute('aCorner', new THREE.BufferAttribute(corner, 2));
+    nrGeo.setIndex(new THREE.BufferAttribute(idx, 1)); }
+  const nrMat = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, fog: false });
+  const nrSeed = attribute('aSeed', 'vec4'), nrCorner = attribute('aCorner', 'vec2');
+  const nrCenter = Fn(() => {
+    const H = float(NH), B = float(NB), S = nrSeed.w.mul(9.0);                // 6-12 m/s
+    const c = fmod(nrSeed.y.sub(time.mul(S)), H), ft = H.sub(c).div(S);
+    const wx = nrSeed.x.add(rainU.wind.x.mul(ft)), wz = nrSeed.z.add(rainU.wind.z.mul(ft));
+    const x = rainU.cam.x.add(fmod(wx.sub(rainU.cam.x).add(B.mul(0.5)), B)).sub(B.mul(0.5));
+    const z = rainU.cam.z.add(fmod(wz.sub(rainU.cam.z).add(B.mul(0.5)), B)).sub(B.mul(0.5));
+    return vec3(x, rainU.cam.y.sub(H.mul(0.4)).add(c), z);
+  })();
+  const nrVel = vec3(rainU.wind.x, nrSeed.w.mul(-9.0), rainU.wind.z), nrDir = normalize(nrVel);
+  const nrDist = cameraPosition.sub(nrCenter).length();
+  const nrSide = normalize(nrDir.cross(normalize(cameraPosition.sub(nrCenter))));
+  nrMat.positionNode = nrCenter.add(nrDir.mul(nrVel.length().mul(0.045).mul(nrCorner.y.sub(0.5))))
+    .add(nrSide.mul(float(0.0035).add(nrDist.mul(0.0006)).mul(nrSeed.w).mul(nrCorner.x)));
+  { const P = varying(nrCenter), cx = varying(nrCorner.x), cy = varying(nrCorner.y);
+    const v = normalize(P.sub(cameraPosition));
+    const lit = RAINL.brz.map(b => { const L = b.xyz.sub(P), l = normalize(L);
+      return b.w.mul(v.dot(l).max(0.0).pow(4.0).mul(2.5).add(0.2)).div(L.dot(L).add(0.5)); }).reduce((a, c) => a.add(c));   // forward scattering
+    const ouv = vec2(P.x.add(OCC.half), P.z.add(OCC.half)).div(OCC.half * 2);
+    const inGrid = ouv.x.greaterThan(0.0).and(ouv.x.lessThan(1.0)).and(ouv.y.greaterThan(0.0)).and(ouv.y.lessThan(1.0));
+    const sheltered = inGrid.and(P.y.lessThan(texture(occTex, ouv).x.mul(OCC.hmax))).select(0.0, 1.0);
+    const prof = oneMinus(cx.abs()).mul(cy.mul(3.14159).sin());
+    const d = P.sub(cameraPosition).length(), fade = smoothstep(0.6, 2.0, d).mul(oneMinus(smoothstep(NB * 0.3, NB * 0.5, d)));
+    if (PARAMS.get('raindbg') === '2') nrMat.userData.dbg = vec3(2.0, 0.2, 0.2).mul(sheltered);          // test: shelter only
+    if (PARAMS.get('raindbg') === '3') nrMat.userData.dbg = vec3(1.0, 0.55, 0.25).mul(lit).mul(2.0);    // test: fire light only
+    nrMat.colorNode = vec3(1.0, 0.55, 0.25).mul(lit).add(vec3(0.55, 0.62, 0.75).mul(rainU.flash.mul(2.2).add(0.05)))
+      .mul(prof).mul(fade).mul(sheltered).mul(RAINL.level).mul(0.7);
+  }
+  if (PARAMS.get('raindbg') === '1') nrMat.colorNode = vec3(2.0, 0.2, 0.2);   // test: constant colour, no lighting or shelter
+  if (nrMat.userData.dbg) nrMat.colorNode = nrMat.userData.dbg;
+  const nearRain = new THREE.Mesh(nrGeo, nrMat); nearRain.frustumCulled = false; nearRain.renderOrder = 4; scene.add(nearRain);
+  // Drips (Phase 7.3): water running off the beams and capitals falls from their lower edges (scene/drips.py).
+  const DRIPS = (await (await fetch(ASSET_BASE + 'drips.json', { cache: 'no-cache' })).json()).points;
+  const drips = new GPUParticles(1500, { additive: true, stretch: 0.03, gravity: 9.8, drag: 0, order: 2 });
+  if (!drips.sprite.parent) scene.add(drips.sprite);
+
+  // Ground and stone tops under the rain (Phase 7 review): terrain heights (physics grid) and the temple's tops (rain_occ).
+  const hTexData = new Uint16Array(T_N * T_N); for (let i = 0; i < hTexData.length; i++) hTexData[i] = THREE.DataUtils.toHalfFloat(grid[i]);
+  const hTex = new THREE.DataTexture(hTexData, T_N, T_N, THREE.RedFormat, THREE.HalfFloatType);
+  hTex.minFilter = hTex.magFilter = THREE.LinearFilter; hTex.needsUpdate = true;
+  const surfaceAt = (x, z) => {
+    const huv = vec2(x.add(T_HALF).div(T_STEP).add(0.5).div(T_N), z.add(T_HALF).div(T_STEP).add(0.5).div(T_N));
+    const ouv = vec2(x.add(OCC.half), z.add(OCC.half)).div(OCC.half * 2);
+    const inG = ouv.x.greaterThan(0.0).and(ouv.x.lessThan(1.0)).and(ouv.y.greaterThan(0.0)).and(ouv.y.lessThan(1.0));
+    return texture(hTex, huv).x.max(inG.select(texture(occTex, ouv).x.mul(OCC.hmax), -100.0));
+  };
+  const rainLit = P => RAINL.brz.map(b => { const L = b.xyz.sub(P); return b.w.mul(0.6).div(L.dot(L).add(0.5)); }).reduce((a, c) => a.add(c));
+
+  // Splashes (Phase 7 review): every near drop splashes where and when it reaches the surface below it: a crown ring that
+  // opens on the surface and three droplets thrown in arcs, for 0.13 s. Same seeds and fall as the drops (no separate particles).
+  const SPL_DUR = 0.13;
+  const splGeo = new THREE.BufferGeometry();
+  splGeo.setAttribute('position', nrGeo.attributes.position); splGeo.setAttribute('aSeed', nrGeo.attributes.aSeed);
+  splGeo.setAttribute('aCorner', nrGeo.attributes.aCorner); splGeo.setIndex(nrGeo.index);
+  const splMat = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, fog: false });
+  const splState = Fn(() => {
+    const H = float(NH), B = float(NB), S = nrSeed.w.mul(9.0);
+    const c = fmod(nrSeed.y.sub(time.mul(S)), H), ft = H.sub(c).div(S);
+    const wx = nrSeed.x.add(rainU.wind.x.mul(ft)), wz = nrSeed.z.add(rainU.wind.z.mul(ft));
+    const x = rainU.cam.x.add(fmod(wx.sub(rainU.cam.x).add(B.mul(0.5)), B)).sub(B.mul(0.5));
+    const z = rainU.cam.z.add(fmod(wz.sub(rainU.cam.z).add(B.mul(0.5)), B)).sub(B.mul(0.5));
+    const y = rainU.cam.y.sub(H.mul(0.4)).add(c), since = surfaceAt(x, z).sub(y).div(S);   // seconds since the drop reached the surface
+    // The splash stays where the drop landed: its position at the impact time (the drop's own fall goes on below ground).
+    const fti = ft.sub(since.max(0.0));
+    const xi = rainU.cam.x.add(fmod(nrSeed.x.add(rainU.wind.x.mul(fti)).sub(rainU.cam.x).add(B.mul(0.5)), B)).sub(B.mul(0.5));
+    const zi = rainU.cam.z.add(fmod(nrSeed.z.add(rainU.wind.z.mul(fti)).sub(rainU.cam.z).add(B.mul(0.5)), B)).sub(B.mul(0.5));
+    return vec4(xi, surfaceAt(xi, zi), zi, since);
+  })();
+  const splActive = splState.w.greaterThanEqual(0.0).and(splState.w.lessThan(SPL_DUR)).select(1.0, 0.0);
+  const splC = splState.xyz.add(vec3(0.0, 0.005, 0.0)), splP = splState.w.div(SPL_DUR).clamp(0.0, 1.0);
+  // Lit like the rain drops: faint in the night, warm near the braziers, white in the lightning (no constant white).
+  const splLight = P => vec3(0.55, 0.62, 0.75).mul(rainU.flash.mul(2.2).add(0.06)).add(vec3(1.0, 0.55, 0.25).mul(rainLit(P)));
+  const splFade = P => { const d = P.sub(cameraPosition).length(); return oneMinus(smoothstep(NB * 0.3, NB * 0.48, d)).mul(smoothstep(0.5, 1.5, d)); };
+  // 1) Crown: camera-facing, 8 thin spikes rising on the rim then falling back, 6 droplets thrown in parabolas, drawn as short
+  //    streaks along their motion (quad units: x -1..1, y 0..1 over 0.16 m).
+  const splSize = float(0.16).mul(nrSeed.w).mul(splActive);
+  const splRight = normalize(vec3(0.0, 1.0, 0.0).cross(cameraPosition.sub(splC)));
+  splMat.positionNode = splC.add(splRight.mul(nrCorner.x.mul(splSize))).add(vec3(0.0, 1.0, 0.0).mul(nrCorner.y.mul(splSize)));
+  {
+    const cx = varying(nrCorner.x), cy = varying(nrCorner.y), pr = varying(splP), P = varying(splC), sd = varying(nrSeed.x.add(nrSeed.z));
+    const hash = k => sd.mul(12.9898 + k * 7.31).sin().mul(43758.5453).fract();
+    let crown = float(0.0);
+    const rim = pr.mul(0.55).add(0.1);
+    for (let k = 0; k < 8; k++) {
+      const xk = float(k / 7 * 2 - 1).mul(rim), hk = oneMinus(pr.div(0.55)).max(0.0).mul(hash(k).mul(0.25).add(0.15));
+      crown = crown.max(smoothstep(0.03, 0.0, cx.sub(xk).abs()).mul(cy.lessThan(hk).select(1.0, 0.0)));
+    }
+    let drops = float(0.0);
+    for (let k = 0; k < 6; k++) {
+      const vx = float(k / 5 * 2 - 1).mul(hash(k + 10).mul(0.6).add(0.9)), vy = hash(k + 20).mul(1.6).add(1.6);
+      const tt = pr.mul(0.6);                                                // quad-time
+      const px = vx.mul(tt), py = vy.mul(tt).sub(tt.mul(tt).mul(4.5));
+      const qx = px.sub(vx.mul(0.05)), qy = py.sub(vy.sub(tt.mul(9.0)).mul(0.05));  // a little back along the motion: motion blur
+      const ab = vec2(px.sub(qx), py.sub(qy)), ap = vec2(cx.sub(qx), cy.sub(qy));
+      const h = ap.dot(ab).div(ab.dot(ab).max(0.00001)).clamp(0.0, 1.0);
+      drops = drops.max(smoothstep(0.035, 0.0, ap.sub(ab.mul(h)).length()).mul(py.greaterThan(0.0).select(1.0, 0.0)));
+    }
+    splMat.userData.base = splLight(P).mul(crown.mul(0.8).max(drops)).mul(oneMinus(pr.mul(0.5))).mul(splFade(P)).mul(RAINL.level);
+    splMat.colorNode = splMat.userData.base; additiveFogMats.push(splMat);
+  }
+  const splashes = new THREE.Mesh(splGeo, splMat); splashes.frustumCulled = false; splashes.renderOrder = 4; scene.add(splashes);
+  // 2) Ring: lying flat on the surface (perspective makes it an ellipse), spreading to ~7 cm and fading.
+  const ringMat = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, fog: false });
+  const ringR = float(0.075).mul(nrSeed.w).mul(splActive);
+  ringMat.positionNode = splC.add(vec3(nrCorner.x.mul(ringR), 0.0, nrCorner.y.mul(2.0).sub(1.0).mul(ringR)));
+  {
+    const cx = varying(nrCorner.x), cz = varying(nrCorner.y.mul(2.0).sub(1.0)), pr = varying(splP), P = varying(splC);
+    const r = vec2(cx, cz).length(), rr = pr.mul(0.85).add(0.1);
+    const ring = smoothstep(0.09, 0.0, r.sub(rr).abs()).mul(oneMinus(pr)).add(smoothstep(0.5, 0.0, r).mul(0.25).mul(oneMinus(pr.mul(2.0)).max(0.0)));
+    ringMat.userData.base = splLight(P).mul(ring).mul(splFade(P)).mul(RAINL.level);
+    ringMat.colorNode = ringMat.userData.base; additiveFogMats.push(ringMat);
+  }
+  const splashRings = new THREE.Mesh(splGeo, ringMat); splashRings.frustumCulled = false; splashRings.renderOrder = 4; scene.add(splashRings);
+
+  // Far drops (Phase 7 review): the same drops as up close from ~14 to 70 m (same speed, wind and lighting), finer and
+  // sparser, cross-fading with the near layer. They replace the parallax rain curtains.
+  const NFR = 14000, FRB = 140, FRH = 30;
+  const frGeo = new THREE.BufferGeometry();
+  { const seed = new Float32Array(NFR * 16), corner = new Float32Array(NFR * 8), idx = new Uint32Array(NFR * 6);
+    for (let i = 0; i < NFR; i++) { const x = Math.random() * FRB, y = Math.random() * FRH, z = Math.random() * FRB, k = rand(0.7, 1.3);
+      for (let c = 0; c < 4; c++) { seed.set([x, y, z, k], (i * 4 + c) * 4); corner.set([c % 2 ? 1 : -1, c < 2 ? 0 : 1], (i * 4 + c) * 2); }
+      idx.set([i * 4, i * 4 + 1, i * 4 + 3, i * 4, i * 4 + 3, i * 4 + 2], i * 6); }
+    frGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(NFR * 12), 3));
+    frGeo.setAttribute('aSeed', new THREE.BufferAttribute(seed, 4)); frGeo.setAttribute('aCorner', new THREE.BufferAttribute(corner, 2));
+    frGeo.setIndex(new THREE.BufferAttribute(idx, 1)); }
+  const frMat = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, fog: false });
+  const frCenter = Fn(() => {
+    const H = float(FRH), B = float(FRB), S = nrSeed.w.mul(9.0);
+    const c = fmod(nrSeed.y.sub(time.mul(S)), H), ft = H.sub(c).div(S);
+    const wx = nrSeed.x.add(rainU.wind.x.mul(ft)), wz = nrSeed.z.add(rainU.wind.z.mul(ft));
+    const x = rainU.cam.x.add(fmod(wx.sub(rainU.cam.x).add(B.mul(0.5)), B)).sub(B.mul(0.5));
+    const z = rainU.cam.z.add(fmod(wz.sub(rainU.cam.z).add(B.mul(0.5)), B)).sub(B.mul(0.5));
+    return vec3(x, rainU.cam.y.sub(H.mul(0.3)).add(c), z);
+  })();
+  const frVel = vec3(rainU.wind.x, nrSeed.w.mul(-9.0), rainU.wind.z), frDir = normalize(frVel);
+  const frSide = normalize(frDir.cross(normalize(cameraPosition.sub(frCenter))));
+  frMat.positionNode = frCenter.add(frDir.mul(frVel.length().mul(0.045).mul(nrCorner.y.sub(0.5))))
+    .add(frSide.mul(float(0.002).add(cameraPosition.sub(frCenter).length().mul(0.0005)).mul(nrCorner.x)));
+  {
+    const P = varying(frCenter), cx = varying(nrCorner.x), cy = varying(nrCorner.y);
+    const ouv = vec2(P.x.add(OCC.half), P.z.add(OCC.half)).div(OCC.half * 2);
+    const inGrid = ouv.x.greaterThan(0.0).and(ouv.x.lessThan(1.0)).and(ouv.y.greaterThan(0.0)).and(ouv.y.lessThan(1.0));
+    const sheltered = inGrid.and(P.y.lessThan(texture(occTex, ouv).x.mul(OCC.hmax))).select(0.0, 1.0);
+    const d = P.sub(cameraPosition).length(), fade = smoothstep(13.0, 18.0, d).mul(oneMinus(smoothstep(55.0, 70.0, d)));
+    frMat.userData.base = vec3(1.0, 0.55, 0.25).mul(rainLit(P)).add(vec3(0.55, 0.62, 0.75).mul(rainU.flash.mul(2.2).add(0.05)))
+      .mul(oneMinus(cx.abs()).mul(cy.mul(3.14159).sin())).mul(fade).mul(sheltered).mul(RAINL.level).mul(0.7);
+    frMat.colorNode = frMat.userData.base; additiveFogMats.push(frMat);
+  }
+  const farRain = new THREE.Mesh(frGeo, frMat); farRain.frustumCulled = false; farRain.renderOrder = 4; scene.add(farRain);
+  // Mid-distance layers: thin streaks scrolling on two cylinders around the camera (parallax); the fog fades them.
+  function rainSheet(radius, speed, cols) {
+    // Additive: no scene fog (it would ADD the fog colour behind the layer: a visible boundary 14 / 28 m from the camera);
+    // the light is attenuated by the fog's transmittance instead, i.e. it fades to black.
+    const m = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.BackSide, fog: false });
+    const q = uv(), xs = q.x.mul(cols).add(q.y.mul(rainU.wind.x.mul(0.08))), col = xs.floor();
+    const h = col.mul(12.9898).sin().mul(43758.5453).fract();
+    const s = q.y.mul(5.0).add(time.mul(speed)).add(h.mul(7.0)).fract();
+    const streak = smoothstep(0.0, 0.03, s).mul(oneMinus(smoothstep(0.03, 0.35, s))).mul(h.greaterThan(0.35).select(1.0, 0.0));
+    const line = oneMinus(xs.fract().sub(0.5).abs().mul(2.0)).pow(24.0);
+    m.userData.base = vec3(0.55, 0.62, 0.75).mul(streak.mul(line)).mul(rainU.flash.mul(3.0).add(0.08)).mul(RAINL.level); additiveFogMats.push(m);
+    m.colorNode = m.userData.base.mul(oneMinus(heightFogFactor));
+    const mesh = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, 34, 48, 1, true), m); mesh.renderOrder = 3; scene.add(mesh); return mesh;
+  }
+  const rainSheets = [rainSheet(14, 0.55, 220), rainSheet(28, 0.4, 340)];
+  for (const s of rainSheets) s.visible = false;                         // replaced by the far drops (Phase 7 review)
+  rain.visible = false;
+
   // ---------------- braziers (Phase 5.2): antique bronze, modelled in Blender (scene/brazier.py) ----------------
   // Colour attribute (BrMask): R = baked AO, G = soot (inside of the bowl, over the lip), B = part.
   function bronzeMaterial() {
@@ -813,7 +1072,7 @@ try {
   fbTex.wrapS = fbTex.wrapT = THREE.ClampToEdgeWrapping; fbTex.needsUpdate = true;
   const WIND_U = uniform(0.0);
   function flameMaterial(flU, phase, speed) {
-    const m = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide });
+    const m = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, fog: false });   // additive: no fog colour added
     const q = uv(), hs = flU.mul(0.35).add(0.7);                                  // a flare stretches the flames
     const y = q.y.div(hs), x = q.x.sub(WIND_U.mul(y.mul(y)).mul(0.12));              // the wind bends the tips
     const fr = time.mul(FB.fps * speed).add(phase), f0 = fr.floor().mod(FB.frames), f1 = f0.add(1).mod(FB.frames), w = fr.fract();
@@ -825,7 +1084,8 @@ try {
     c = mix(c, vec3(0.95, 0.25, 0.02), smoothstep(0.25, 0.5, tt));
     c = mix(c, vec3(1.0, 0.62, 0.12), smoothstep(0.5, 0.75, tt));
     c = mix(c, vec3(1.0, 0.82, 0.42), smoothstep(0.75, 1.0, tt));                     // golden core, not white
-    m.colorNode = c.mul(1.5).mul(inside);
+    m.userData.base = c.mul(1.5).mul(inside); additiveFogMats.push(m);
+    m.colorNode = m.userData.base.mul(oneMinus(heightFogFactor));                        // fades to black in the fog (grid: below)
     return m;
   }
   // Heat shimmer (Phase 5.4): a plane above each fire re-reads the rendered image with a rising noise offset.
@@ -863,7 +1123,109 @@ try {
     if (PARAMS.get('shimmer') !== '0') { scene.add(shimmer); flames.push(shimmer); }   // ?shimmer=0: test                                     // billboarded and toggled with the flames
     braziers.push({ x, y: y + 1.38, z, light, coalU, flameU, flames, bowl: BOWL[bi], lightBase: light.position.clone(), seed: Math.random() * 100, flare: 0, fl: 1 });
   }
+
+  // ---------------- volumetric fog (Phase 7.2): froxel grid [Wronski 2014; Hillaire, Frostbite 2015] ----------------
+  // 1) per froxel: density (height fog), light scattered toward the camera from the braziers and the lightning, with
+  //    visibility marched through a baked occupancy grid of the temple (shafts between the columns); 2) per column:
+  //    energy-conserving integration along depth -> accumulated in-scatter + transmittance; 3) every lit material reads
+  //    the grid at its depth: colour * T + S (scene.fogNode).
+  const FX = 128, FY = 72, FZ = 64, FNEAR = 0.5, FFAR = 80;
+  const OCC3 = await (await fetch(ASSET_BASE + 'occ3d.json', { cache: 'no-cache' })).json();
+  const occ3Tex = await (async () => {
+    const img = await new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = rej; im.src = ASSET_BASE + 'occ3d.png?v=' + Date.now(); });
+    const [nx, ny, nz] = OCC3.dims, cv = document.createElement('canvas'); cv.width = nx; cv.height = ny * nz;
+    const cx = cv.getContext('2d', { willReadFrequently: true }); cx.drawImage(img, 0, 0); const px = cx.getImageData(0, 0, nx, ny * nz).data;
+    const data = new Uint8Array(nx * ny * nz); for (let i = 0; i < data.length; i++) data[i] = px[i * 4];
+    const t3 = new THREE.Data3DTexture(data, nx, nz, ny); t3.format = THREE.RedFormat; t3.type = THREE.UnsignedByteType;
+    t3.minFilter = t3.magFilter = THREE.LinearFilter; t3.unpackAlignment = 1; t3.needsUpdate = true; return t3;
+  })();
+  const VF = { invProj: uniform(new THREE.Matrix4()), camWorld: uniform(new THREE.Matrix4()), camPos: uniform(new THREE.Vector3()),
+    brz: [0, 1].map(() => uniform(new THREE.Vector4(0, -100, 0, 0))), brzCol: uniform(new THREE.Color('#ff8a3c')),
+    flashDir: uniform(new THREE.Vector3(0, 1, 0)), flash: uniform(0), amb: uniform(new THREE.Color()), jitter: uniform(0.5),
+    scat: uniform(+(PARAMS.get('vscat') ?? 0.6)), mist: uniform(+(PARAMS.get('vmist') ?? 0.08)) };   // marked (user's choice)
+  const mkVol = () => { const s = new THREE.Storage3DTexture(FX, FY, FZ); s.type = THREE.HalfFloatType; s.format = THREE.RGBAFormat; return s; };
+  const scatT = [mkVol(), mkVol()], integTex = mkVol(); let vfPing = 0, vfFrame = 0;
+  const sliceDepth = s => float(FNEAR).mul(pow(float(FFAR / FNEAR), s.div(FZ)));
+  const occUVW = q => vec3(q.x.sub(OCC3.origin[0]).div(OCC3.dims[0] * OCC3.voxel), q.z.sub(OCC3.origin[2]).div(OCC3.dims[2] * OCC3.voxel),
+                           q.y.sub(OCC3.origin[1]).div(OCC3.dims[1] * OCC3.voxel));
+  const occAt = q => texture3D(occ3Tex, occUVW(q)).x;
+  const visTo = (P, LP) => { let a = float(0); for (let k = 1; k <= 8; k++) a = a.add(occAt(mix(P, LP, k / 9))); return exp(a.mul(-2.0)); };
+  const visDir = (P, D) => { let a = float(0); for (let k = 1; k <= 8; k++) a = a.add(occAt(P.add(D.mul(k * 1.1)))); return exp(a.mul(-2.0)); };
+  const hg = (c, g) => float((1 - g * g) / (4 * Math.PI)).div(pow(float(1 + g * g).sub(c.mul(2 * g)), 1.5));   // Henyey-Greenstein
+  // Temporal reprojection [Hillaire 2015]: each frame samples a new depth inside every froxel (golden-ratio sequence) and
+  // blends with the previous frame's value found by reprojecting the froxel into the previous camera (ping-pong textures).
+  Object.assign(VF, { prevView: uniform(new THREE.Matrix4()), prevProj: uniform(new THREE.Matrix4()), alpha: uniform(1.0) });
+  const mkLight = (dst, src) => Fn(() => {
+    const i = instanceIndex, x = i.mod(FX), y = i.div(FX).mod(FY), z = i.div(FX * FY);
+    const u = float(x).add(0.5).div(FX), v = float(y).add(0.5).div(FY);
+    const d = sliceDepth(float(z).add(VF.jitter));
+    const vp = VF.invProj.mul(vec4(u.mul(2).sub(1), v.mul(2).sub(1), 1.0, 1.0)), vdir = normalize(vp.xyz.div(vp.w));
+    const P = VF.camWorld.mul(vec4(vdir.mul(d.div(vdir.z.negate())), 1.0)).xyz;
+    // Rain mist (local): the air around the stones is loaded with droplets below ~4 m, within 15-30 m of the temple
+    // (does not reach the horizon). It is what makes the shafts between the columns visible.
+    const mistR = smoothstep(30.0, 15.0, vec2(P.x, P.z).length());
+    const sigT = HFOG.dens.mul(HFOG.fall.negate().mul(P.y.sub(HFOG.base)).exp()).add(HFOG.veil)
+      .add(VF.mist.mul(mistR).mul(P.y.negate().div(3.0).exp().min(1.0)))
+      // World edge: the terrain stops at 65 m; a dense ring (42-62 m, thinning with height) veils the far ground and the low
+      // sky through the same volume, so they reach the same colour at the horizon (no line where the world ends).
+      .add(smoothstep(42.0, 62.0, P.x.abs().max(P.z.abs())).mul(0.12).mul(P.y.negate().div(35.0).exp().min(1.0)));
+    const V = normalize(P.sub(VF.camPos));
+    let L = VF.amb.mul(1.0);                                                    // ambient: thick fog tends to the night mist colour
+    for (const b of VF.brz) {
+      const Ld = b.xyz.sub(P), l = normalize(Ld);
+      L = L.add(VF.brzCol.mul(b.w).div(Ld.dot(Ld).add(0.3)).mul(hg(l.dot(V), 0.35)).mul(visTo(P, b.xyz)));
+    }
+    L = L.add(vec3(0.8, 0.85, 1.0).mul(VF.flash).mul(hg(VF.flashDir.dot(V), 0.35)).mul(visDir(P, VF.flashDir)));
+    const cur = vec4(L.mul(sigT.mul(0.9)).mul(VF.scat), sigT);
+    const pv = VF.prevView.mul(vec4(P, 1.0)), pc = VF.prevProj.mul(pv), pn = pc.xy.div(pc.w), pd = pv.z.negate();
+    const ps = log(pd.max(FNEAR).div(FNEAR)).div(Math.log(FFAR / FNEAR));
+    const inside = pn.x.abs().lessThan(1.0).and(pn.y.abs().lessThan(1.0)).and(pd.greaterThan(FNEAR)).and(ps.lessThan(1.0));
+    const hist = texture3D(src, vec3(pn.mul(0.5).add(0.5), ps));
+    textureStore(dst, ivec3(x, y, z), inside.select(mix(hist, cur, VF.alpha), cur));
+  })().compute(FX * FY * FZ);
+  const mkInteg = src => Fn(() => {
+    const i = instanceIndex, x = i.mod(FX), y = i.div(FX);
+    const acc = vec3(0.0).toVar(), T = float(1.0).toVar();
+    Loop(FZ, ({ i: zi }) => {
+      const s = texture3D(src, vec3(float(x).add(0.5).div(FX), float(y).add(0.5).div(FY), float(zi).add(0.5).div(FZ)));
+      const ds = sliceDepth(float(zi).add(1)).sub(sliceDepth(float(zi)));
+      const sig = s.w.max(0.00001), tr = exp(sig.negate().mul(ds));
+      acc.addAssign(T.mul(s.xyz.mul(oneMinus(tr)).div(sig)));                  // energy-conserving slice integral [Hillaire 2015]
+      T.mulAssign(tr);
+      textureStore(integTex, ivec3(x, y, zi), vec4(acc, T));
+    });
+  })().compute(FX * FY);
+  const vfLight = [mkLight(scatT[0], scatT[1]), mkLight(scatT[1], scatT[0])], vfInteg = [mkInteg(scatT[0]), mkInteg(scatT[1])];
+  const vfLast = { view: new THREE.Matrix4(), proj: new THREE.Matrix4(), valid: false };
+  const froxelAt = vp => {
+    const d = vp.z.negate().max(FNEAR), clip = cameraProjectionMatrix.mul(vec4(vp, 1.0)), ndc = clip.xy.div(clip.w);
+    return texture3D(integTex, vec3(ndc.mul(0.5).add(0.5), log(d.div(FNEAR)).div(Math.log(FFAR / FNEAR)).clamp(0.0, 1.0)));
+  };
+  const volFogNode = Fn(() => { const I = froxelAt(positionView); return vec4(output.rgb.mul(I.w).add(I.xyz), output.a); })();
+  // The ground shader is at WebGPU's 16-sampler limit (fragment stage): it reads the froxels per vertex (20 cm grid).
+  const groundFogV = varying(froxelAt(positionView));
+  const groundFogOut = vec4(output.rgb.mul(groundFogV.w).add(groundFogV.xyz), output.a);
+  const setGroundVolFog = on => { for (const gm of [groundMat, groundMatLM]) { gm.fog = !on; gm.outputNode = on ? groundFogOut : null; gm.needsUpdate = true; } };
+  setGroundVolFog(true);
+  // The sky goes through the grid too (aerial perspective, clamped at 80 m): it is veiled exactly like the farthest ground,
+  // so sky and land meet continuously.
+  skyMat.fog = true; skyMat.needsUpdate = true;
+  for (const m of additiveFogMats) { m.colorNode = m.userData.base.mul(froxelAt(positionView).w); m.needsUpdate = true; }   // additive: transmittance from the grid
+  function updateVolFog() {
+    camera.updateMatrixWorld(); VF.invProj.value.copy(camera.projectionMatrixInverse); VF.camWorld.value.copy(camera.matrixWorld); VF.camPos.value.copy(camera.position);
+    braziers.forEach((b, k) => VF.brz[k].value.set(b.light.position.x, b.light.position.y, b.light.position.z, braziersOn ? b.light.intensity : 0));
+    VF.brzCol.value.copy(braziers[0].light.color);
+    VF.flashDir.value.copy(moon.position).normalize(); VF.flash.value = Math.max(0, moon.intensity - LIGHT.moon);
+    VF.amb.value.copy(scene.fog.color).multiplyScalar(1 / 0.9);
+    VF.prevView.value.copy(vfLast.view); VF.prevProj.value.copy(vfLast.proj);
+    VF.alpha.value = !vfLast.valid ? 1.0 : VF.flash.value > 0.05 ? 0.5 : 0.12;        // lightning: little history, no smeared flash
+    VF.jitter.value = (vfFrame++ * 0.6180339887) % 1;
+    vfLast.view.copy(camera.matrixWorldInverse); vfLast.proj.copy(camera.projectionMatrix); vfLast.valid = true;
+  }
+  function runVolFog() { updateVolFog(); renderer.compute(vfLight[vfPing]); renderer.compute(vfInteg[vfPing]); vfPing ^= 1; }
   let braziersOn = true, shadowTurn = 0;
+  runVolFog();                                                                   // first fill, before the warm-up renders
+  scene.fogNode = volFogNode;
   // ---------------- living fire (Phase 5): one signal per brazier drives its light (intensity, colour, position), flames,
   // embers, coals, bloom and baked glow. Lively character (user's choice): breathing + variations + crackle + random flares.
   let livingFire = true;
@@ -1289,7 +1651,21 @@ try {
   const pipeline = new THREE.RenderPipeline(renderer);
   pipeline.outputColorTransform = false;                 // tone mapping is applied explicitly, before the grade
   const scenePass = pass(scene, camera);
-  const sceneColor = scenePass.getTextureNode('output');
+  // Screen-space reflections (Phase 7.4): the scene pass also writes normals and a reflectivity/roughness channel (zero by
+  // default; puddle materials write their Fresnel-weighted mask through mrtNode). SSR traces only the marked pixels.
+  const useSSR = !PARAMS.has('nossr');
+  if (useSSR) scenePass.setMRT(mrt({ output, normal: packNormalToRGB(normalView), refl: vec2(float(0.0), float(1.0)) }));
+  const sceneRaw = scenePass.getTextureNode('output');
+  let sceneColor = sceneRaw;
+  if (useSSR) {
+    const nT = scenePass.getTextureNode('normal'), rT = scenePass.getTextureNode('refl');
+    const ssrPass = ssr(sceneRaw, scenePass.getTextureNode('depth'), sample(q => unpackRGBToNormal(nT.sample(q))),
+      { metalnessNode: rT.r, roughnessNode: rT.g, reflectNonMetals: false });
+    ssrPass.resolutionScale = +(PARAMS.get('ssrres') ?? 0.5); ssrPass.maxDistance.value = 12; ssrPass.thickness.value = 0.25; ssrPass.quality.value = +(PARAMS.get('ssrq') ?? 0.7);
+    // Water reflects in proportion to its Fresnel-weighted mask (rT.r): the reflection mixes with the water, it does not replace it.
+    sceneColor = vec4(mix(sceneRaw.rgb, ssrPass.rgb, ssrPass.a.mul(rT.r).clamp(0.0, 1.0)), sceneRaw.a);
+    if (PARAMS.has('ssrdbg') && PARAMS.get('ssrdbg') !== 'force2') sceneColor = PARAMS.get('ssrdbg') === 'ssr' ? vec4(ssrPass.rgb.mul(ssrPass.a), 1.0) : vec4(rT.r, rT.g.mul(0.2), 0.0, 1.0);   // test: reflectivity mask / SSR alone
+  }
   const bloomPass = bloom(sceneColor, 0.55, 0.6, 0.9);
   const toned = convertToTexture(renderOutput(PARAMS.has('nobloom') ? sceneColor : sceneColor.add(bloomPass)));
   const gradeU = { flash: uniform(0), aspect: uniform(1) };
@@ -1430,13 +1806,21 @@ try {
     cmpEl.textContent = on ? 'After: real lightning (v06)' : 'Before: simple lightning (v05)'; cmpEl.classList.add('show');
     clearTimeout(cmpTimer); cmpTimer = setTimeout(() => cmpEl.classList.remove('show'), 1800);
   }
-  $('bStone').onclick = () => setRealLightning(!realLightning);
+  function setAtmosphere(on) {
+    atmosphere = on; scene.fogNode = on ? volFogNode : null; setGroundVolFog(on); skyMat.fog = on;
+    rain.visible = !on; nearRain.visible = on; splashes.visible = on; splashRings.visible = on; farRain.visible = on; for (const s of rainSheets) s.visible = false;
+    scene.traverse(o => { if (o.material) o.material.needsUpdate = true; });
+    $('bStone').textContent = ''; $('bStone').append(on ? 'Atmosphere (v07)' : 'Atmosphere (v06)', Object.assign(document.createElement('kbd'), { textContent: 'C' }));
+    cmpEl.textContent = on ? 'After: fog and rain (v07)' : 'Before: fog and rain (v06)'; cmpEl.classList.add('show');
+    clearTimeout(cmpTimer); cmpTimer = setTimeout(() => cmpEl.classList.remove('show'), 1800);
+  }
+  $('bStone').onclick = () => setAtmosphere(!atmosphere);
   $('bPerf').onclick = togglePerf;
   $('sound').onclick = () => { const on = sfx.toggle(); $('sound').textContent = on ? 'Sound on' : 'Sound off'; $('sound').classList.toggle('on', on); };
   addEventListener('keydown', e => {
     if (e.target.tagName === 'INPUT') return;
     const k = e.key.toLowerCase();
-    if (k === 'b') { if (DEMO && (DEMO_MODE === 'colonnade' || DEMO_MODE === 'brazier')) toggleBraziers(); else release(); } else if (k === 'l') triggerStrike(); else if (k === 'r') reset(); else if (k === 't') strikeTemple(true); else if (k === 'c') setRealLightning(!realLightning); else if (k === 'f') setLivingFire(!livingFire); else if (k === 'k') setLightmaps(!lmOn); else if (k === 'd') setDensity(DENS > 1 ? 1 : 10); else if (k === 'p') togglePerf();
+    if (k === 'b') { if (DEMO && (DEMO_MODE === 'colonnade' || DEMO_MODE === 'brazier')) toggleBraziers(); else release(); } else if (k === 'l') triggerStrike(); else if (k === 'r') reset(); else if (k === 't') strikeTemple(true); else if (k === 'c') setAtmosphere(!atmosphere); else if (k === 'j') setRealLightning(!realLightning); else if (k === 'f') setLivingFire(!livingFire); else if (k === 'k') setLightmaps(!lmOn); else if (k === 'd') setDensity(DENS > 1 ? 1 : 10); else if (k === 'p') togglePerf();
     else if (k === 'escape' && introT >= 0) endIntro();
   });
   const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
@@ -1497,7 +1881,8 @@ try {
     else if (DEMO_MODE === 'ground') DRIFT = { p: [9, 1.9, -9], t: [-3, 4.5, -38], d: [3.0, 0.2, 1.0] };   // ground: low tracking shot
     else if (DEMO_MODE === 'colonnade') DRIFT = { p: [1.35, 2.0, 1.2], t: [0.6, 1.2, 12], d: [0.5, 0.05, 0.3] };   // colonnade (Phase 4)
     else if (DEMO_MODE === 'brazier') DRIFT = { p: [8.5, 2.6, 13.5], t: [2.8, 0.8, 5.0], d: [0.12, 0.02, 0.08] };   // brazier, nearly fixed (Phase 5)
-    else DRIFT = { p: [13, 0.8, 17], t: [3.0, 10.0, 0.5], d: [0.1, 0.02, 0.06] };           // strike: low angle on the struck column (Phase 6)
+    else if (DEMO_MODE === 'strike') DRIFT = { p: [13, 0.8, 17], t: [3.0, 10.0, 0.5], d: [0.1, 0.02, 0.06] };   // strike: low angle on the struck column (Phase 6)
+    else DRIFT = { p: [3.6, 2.1, 1.4], t: [4.8, 1.5, 14], d: [0.12, 0.03, 0.08] };          // rain: backlit brazier through the colonnade (Phase 7)
     if (DRIFT) { camera.position.set(...DRIFT.p); controls.target.set(...DRIFT.t); demoDrift = true; }
     controls.update();
     renderer.domElement.addEventListener('pointerdown', () => { demoDrift = false; }, { once: true });
@@ -1590,12 +1975,19 @@ try {
     { const sb = braziers[shadowTurn++ % braziers.length]; if (sb.light.castShadow) sb.light.shadow.needsUpdate = true; }   // brazier shadows: one per frame, in turn
     if (livingFire && braziersOn) bloomPass.strength.value = 0.55 * (0.85 + 0.15 * (braziers[0].fl + braziers[1].fl) / 2);   // bloom breathes with the fire
     const splashes = Math.floor(rainLevel * 70 * dt * 60 / 2 * (DENS > 1 ? 6 : 1));
-    for (let i = 0; i < splashes; i++) {
+    for (let i = 0; i < (atmosphere ? 0 : splashes); i++) {             // v06 only: v07 drops splash where they land
       const a = rand(0, 6.283), d = Math.sqrt(Math.random()) * 26, x = camera.position.x + Math.cos(a) * d, z = camera.position.z + Math.sin(a) * d;
       splash.emit(x, heightAt(x, z) + 0.04, z, rand(-0.4, 0.4), rand(0.6, 1.4), rand(-0.4, 0.4), 0.22, 0.1, 0.05, 0.35, 0.4, 0.5, 0.6);
     }
     mistTimer -= dt; if (mistTimer <= 0) { spawnMist(); mistTimer = 0.9; }
     const light = 1 + flash * 1.4;
+    HFOG.color.value.copy(scene.fog.color).multiplyScalar(HFOG.dim); RAINL.level.value = rainLevel;
+    WET.value = atmosphere ? Math.min(1, rainLevel / 0.6) : 0;                       // wet with the rain; dry in the v06 comparison
+    if (atmosphere && DRIPS.length && Math.random() < dt * 40 * WET.value) for (let n = 1 + (Math.random() * 2 | 0); n > 0; n--) {   // ~40 drips/s
+      const q = DRIPS[Math.random() * DRIPS.length | 0];
+      drips.emit(q[0] + rand(-0.03, 0.03), q[1], q[2] + rand(-0.03, 0.03), 0, -0.2, 0, rand(0.6, 1.4), 0.012, 0.01, 0.55, 0.6, 0.7, 1); }   // unlit night mist is as dark as the land
+    for (const s of rainSheets) s.position.set(camera.position.x, camera.position.y + 4, camera.position.z);
+    braziers.forEach((b, i) => RAINL.brz[i].value.set(b.light.position.x, b.light.position.y, b.light.position.z, b.light.intensity * 0.12));
     simClock += dt; P_dt.value = dt; P_wind.value.copy(wind); P_fog.value = scene.fog.density;
     for (const s of particleSystems) { if (s.lit) s.uLight.value = light; s.flush(renderer); }
     if (DEMO && introT < 0 && DEMO_MODE === 'impact') { demoTimer -= dt; if (demoTimer <= 0) { releaseBoulders(3, -52, -46); demoTimer = 9; } }
@@ -1607,6 +1999,7 @@ try {
       const fallen = pieces.filter(p => p.kind !== 'static' && p.mesh.position.distanceTo(p.p0) > 0.6).length;
       $('stat').textContent = `${pieces.length} pieces · ${fallen} disturbed · ${boulders.length} boulders`;
     }
+    if (atmosphere) runVolFog();                                                   // Phase 7.2 froxels
     if (PARAMS.has('nopost')) renderer.render(scene, camera); else pipeline.render();
     perf.frames++; perf.cpu += performance.now() - frameStart;
     const pNow = performance.now();
@@ -1621,7 +2014,7 @@ try {
     }
   });
   window.__storm = { ok: true, pieces: pieces.length, get boulders() { return boulders.length; }, get chunks() { return chunks.length; },
-    get disturbed() { return pieces.filter(p => p.kind !== 'static' && p.mesh.position.distanceTo(p.p0) > 0.6).length; }, skip: () => endIntro(), strikeTemple: () => strikeTemple(), sfx, renderer, setDensity, setGranite, setGround, setLightmaps, setLivingFire, FIRE, braziers, LIGHT, embers, setRealLightning, strikeTemple, scorches, get strike() { return strike; }, BU, get lmCool() { return LM_COOL.value; }, set lmCool(v) { LM_COOL.value = v; }, get lmWarm() { return LM_WARM.value; }, set lmWarm(v) { LM_WARM.value = v; }, toggleBraziers: () => toggleBraziers(), get demoDrift() { return demoDrift; }, set demoDrift(v) { demoDrift = v; }, get perf() { return window.__perf; }, introAt: t => { introT = t; }, release, camera, controls, dustBurst, flash: () => flash,
+    get disturbed() { return pieces.filter(p => p.kind !== 'static' && p.mesh.position.distanceTo(p.p0) > 0.6).length; }, skip: () => endIntro(), strikeTemple: () => strikeTemple(), sfx, renderer, setDensity, setGranite, setGround, setLightmaps, setLivingFire, FIRE, braziers, LIGHT, embers, setRealLightning, strikeTemple, scorches, setAtmosphere, HFOG, RAINL, VF, get strike() { return strike; }, BU, get lmCool() { return LM_COOL.value; }, set lmCool(v) { LM_COOL.value = v; }, get lmWarm() { return LM_WARM.value; }, set lmWarm(v) { LM_WARM.value = v; }, toggleBraziers: () => toggleBraziers(), get demoDrift() { return demoDrift; }, set demoDrift(v) { demoDrift = v; }, get perf() { return window.__perf; }, introAt: t => { introT = t; }, release, camera, controls, dustBurst, flash: () => flash,
     get bpos() { return boulders.map(b => b.mesh.position.toArray().map(v => +v.toFixed(1))).concat(['sim', +simTime.toFixed(1), 'chunks', chunks.length]); },
     get disturbedNames() { return pieces.filter(p => p.kind !== 'static' && p.mesh.position.distanceTo(p.p0) > 0.6).map(p => p.mesh.name + ':' + p.mesh.position.distanceTo(p.p0).toFixed(1)); } };
 } catch (err) {

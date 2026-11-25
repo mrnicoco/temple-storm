@@ -6,10 +6,10 @@ Short, living status of the project. Update it every time a phase starts or clos
 
 | | |
 |---|---|
-| Latest validated version | `v06-lightning` (tag), folder `~/blender_bake_demo/temple_storm/v06_lightning/` |
+| Latest validated version | `v07-atmosphere` (tag), folder `~/blender_bake_demo/temple_storm/v07_atmosphere/` |
 | Phase in progress | None |
-| Next phase | Phase 7 (see docs/PLAN.md) |
-| Open decisions for the next phase | To be asked at the start of Phase 7 |
+| Next phase | Phase 8 (see docs/PLAN.md); carries the impact freezes and slowdown |
+| Open decisions for the next phase | To be asked at the start of Phase 8 |
 | Public site | https://temple-storm.pages.dev (Cloudflare Pages project `temple-storm`, deployed from `site/` by `.github/workflows/deploy.yml`) |
 
 ## Versions
@@ -23,6 +23,7 @@ Short, living status of the project. Update it every time a phase starts or clos
 | `v04-baked-light` | `temple_storm/v04_baked_light/` (published from `page/`) | `/v04-baked-light/` | `docs/phases/04-baked-light/README.md` |
 | `v05-living-lights` | `temple_storm/v05_living_lights/` (published from `page/`) | `/v05-living-lights/` | `docs/phases/05-living-lights/README.md` |
 | `v06-lightning` | `temple_storm/v06_lightning/` (published from `page/`) | `/v06-lightning/` | `docs/phases/06-lightning/README.md` |
+| `v07-atmosphere` | `temple_storm/v07_atmosphere/` (published from `page/`) | `/v07-atmosphere/` | `docs/phases/07-atmosphere/README.md` |
 
 ## Decisions taken
 
@@ -49,6 +50,8 @@ Short, living status of the project. Update it every time a phase starts or clos
 | 2026-11-25 | 5 | Both braziers cast real-time shadows (512 px); lively fire character. |
 | 2026-11-25 | 5 | After review: storm night with the **moon fully hidden** (faint diffuse glow); **braziers are the main light**; braziers **modelled in Blender**; flames from a **Blender fire simulation flipbook**; Phase 5 extended in steps 5.1 to 5.5 (docs/PLAN.md). |
 | 2026-11-25 | 6 | Temple struck about every 20 s; burns kept until Reset (at most 20); automatic slow motion on `T` strikes. |
+| 2026-11-25 | 7 | **Ray-marched volumetric light** (shafts between columns, 2-4 ms accepted), **fixed resolution** (no dynamic scaling), **screen-space reflections** on puddles. Work in steps 7.1 (fog, rain) to 7.5, each reviewed. |
+| 2026-11-25 | 7 | Volumetric light rebuilt on a **froxel grid** (Wronski/Hillaire) after the fog-boundary review; dosage scat 0.6, rain mist 0.08. **SSR kept** for puddles despite ~7.5 ms (MRT cost), user's choice over a planar or analytic fallback. |
 
 ## Working setup
 
@@ -85,3 +88,4 @@ In addition to `docs/PLAN.md` section 4.5:
 - About 60 FPS on the main shots after Phase 5: little headroom; brazier shadows are the largest single cost.
 - Poly Haven scans (unused, CC0) in `~/blender_bake_demo/temple_storm/assets/polyhaven/`, outside the repository.
 - See also `docs/PLAN.md` section 1 and the limitations in each phase record.
+- Phase 7 leaves ~50-58 FPS on fixed shots (SSR) and 33 FPS with freezes during impacts: to address in Phase 8.

@@ -1,0 +1,5 @@
+{
+  "version": "v06-lightning",
+  "backlit_brazier_shot": {"camera": [3.6, 2.1, 1.4], "target": [4.8, 1.5, 14]},
+  "idle_fps": 74.7, "p95_ms": 25.1
+}
