@@ -270,6 +270,14 @@ Each phase lists: goal, work in Blender, work in the viewer, demo shot, before/a
 
 **Deliverables.** Viewer changes and the tuned parameter set recorded in the phase record.
 
+**Extension after the first review (2026-11-25).** The user found the brazier shadows invisible (only the legs), the braziers' model, flames and particles unrealistic, and the moon too strong for a storm. Phase 5 continues in reviewed steps:
+
+1. **5.1 Light balance and shadows.** Verify that the temple casts brazier shadows; storm night: moon fully hidden (faint diffuse glow only, direct light kept for lightning), dark sky, braziers as the main light (stronger, longer reach); exposure and shadow softness tuned. No rebake (lightmaps are scaled live per source).
+2. **5.2 Braziers modelled in Blender**: antique bronze or hammered iron bowl, thick rim, tripod with carved feet; baked patina, soot, heat tint, rain rust; exported in the GLB; the bowl casts a soft shadow.
+3. **5.3 Flames from a Blender fire simulation** (Mantaflow) rendered as a looping flipbook atlas, drawn on crossed planes above each bowl, bent by the wind, driven by the Phase 5 fire signal.
+4. **5.4 Fine particles**: velocity-stretched sparks, dark smoke lit from below, heat shimmer, steam where rain meets the coals.
+5. **5.5 Tuning, measurements, review.**
+
 ### Phase 6 — Realistic lightning (`v06-lightning`)
 
 **Goal.** Lightning that forms and behaves like the real thing, and temple strikes that blast the stone surface instead of toppling columns.

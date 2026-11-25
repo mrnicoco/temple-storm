@@ -44,6 +44,8 @@ Short, living status of the project. Update it every time a phase starts or clos
 | 2026-11-25 | 4 | **Temple static** from Phase 4: columns (drums), capitals, beams, plinths, cella and hill walls are fixed; fallen drums, loose stones, boulders and fragments stay dynamic. |
 | 2026-11-25 | 4 | **One lightmap per brazier** (independent flicker), plus moon and lightning flash. |
 | 2026-11-25 | 4 | **High-resolution lightmaps**; from v04 a version is **a folder** (`index.html` + asset files, 25 MiB per file) instead of one self-contained HTML file. GPU texture compression deferred. |
+| 2026-11-25 | 5 | Both braziers cast real-time shadows (512 px); lively fire character. |
+| 2026-11-25 | 5 | After review: storm night with the **moon fully hidden** (faint diffuse glow); **braziers are the main light**; braziers **modelled in Blender**; flames from a **Blender fire simulation flipbook**; Phase 5 extended in steps 5.1 to 5.5 (docs/PLAN.md). |
 
 ## Working setup
 
