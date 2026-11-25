@@ -408,6 +408,28 @@ Each phase lists: goal, work in Blender, work in the viewer, demo shot, before/a
 **Acceptance.** Smooth 20 s transition both ways without pops; plausible daylight on stone, grass and puddles; no lightning or waves by day; within the frame budget.
 
 
+### Phase 12 — Native Metal port (`v12-native-metal`)
+
+**Goal.** The same scene as v11, running as a native macOS application on Metal, to use what the browser cannot reach on this Mac (Apple M1 Pro, Metal 4, family Apple7). The web viewer stays the reference; the native version must match it shot by shot, then go further.
+
+**Stack.** Rust host with `objc2-metal` (direct Metal, no wgpu layer), `winit` window and a `CAMetalLayer`, Rapier 3D in native Rust, the `gltf` crate for the scene. Shaders in Metal Shading Language; naga's WGSL→MSL output from the v11 page may serve as a starting point only. Code in `native/` in this repository.
+
+**What the M1 Pro offers.** Mesh shading and Metal ray tracing (intersection queries) are available but ray tracing has **no dedicated hardware unit** (that arrives with M3); MetalFX denoised upscaling is not available (Apple9). Sure gains: no 16-sampler limit (argument buffers), precompiled shaders (binary archives), tile memory for full-screen passes, Xcode GPU frame capture per pass.
+
+**Steps (each reviewed).**
+- 12.1 Toolchain and skeleton: Xcode with the Metal toolchain, rustup; `native/` crate opening a window, clearing, frame timer and `P`-style overlay.
+- 12.2 Scene: a Blender export without Draco (same scene, same lightmaps and textures); static rendering with the baked lighting; the measurement shots as named cameras.
+- 12.3 Materials: stone, paving, ground (fog read per pixel, all textures bound), cliffs, grass compute.
+- 12.4 Physics: Rapier native; boulders, fracture variants, chips, scars, settling of fallen pieces.
+- 12.5 Atmosphere and life: froxel fog, rain, splashes, drips, lightning, braziers and fire, day/night.
+- 12.6 Reflections: SSR port, then a ray-traced puddle reflection experiment on the M1 Pro, measured; MetalFX temporal upscaling.
+
+**Before/after.** v11 web against the native build, on the same shots: side-by-side screenshots and FPS measured back to back.
+
+**Acceptance.** Visual parity with v11 on every measurement shot; higher FPS than v11 on each shot; no first-use shader freezes; per-pass GPU timings recorded from Xcode.
+
+**Open for later.** How the native version appears on the public site (screenshots, video, downloadable build).
+
 ## 6. Cross-phase dependencies and open decisions
 
 **Dependencies.**
