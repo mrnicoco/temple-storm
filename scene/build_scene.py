@@ -52,10 +52,15 @@ for p in layout():
 import boulders
 for _b in boulders.make_all(sc): _b.data.materials.append(mat)
 
+# ---------------- limestone cliffs and outcrops (Phase 3) ----------------
+import cliffs
+_cl, _cl_info = cliffs.make_all(sc, mat)
+print('cliffs', _cl_info)
+
 # ---------------- erosion (Phase 2) ----------------
 import erode, math
 erode.erode_all(sc.name)
-eroded = [o for o in sc.objects if o.type == 'MESH' and (o.name.startswith(("Drum_", "Block_")) or (o.name.startswith("Static_") and not o.name.startswith("Static_Step")))]
+eroded = [o for o in sc.objects if o.type == 'MESH' and (o.name.startswith(("Drum_", "Block_", "Cliff_")) or (o.name.startswith("Static_") and not o.name.startswith("Static_Step")))]
 for o in sc.objects: o.select_set(False)
 for o in eroded: o.select_set(True)
 bpy.context.view_layer.objects.active = eroded[0]

@@ -583,7 +583,7 @@ try {
   const gltf = await new GLTFLoader().setDRACOLoader(draco).parseAsync(glbBuffer, '');
   gltf.scene.updateMatrixWorld(true);
   const meshes = []; gltf.scene.traverse(o => { if (o.isMesh) meshes.push(o); });
-  let terrain = null; const pieces = [], boulderTemplates = [];
+  let terrain = null; const pieces = [], boulderTemplates = [], cliffMeshes = [];
   for (const m of meshes) {
     if (m.name.startsWith('Boulder_')) {             // limestone boulder library (Blender): templates, not scene pieces
       if (!m.geometry.attributes.normal) m.geometry.computeVertexNormals();
@@ -594,6 +594,7 @@ try {
     if (!g.attributes.normal) g.computeVertexNormals();
     if (!g.attributes.color) { const c = new Float32Array(g.attributes.position.count * 3).fill(1); g.setAttribute('color', new THREE.BufferAttribute(c, 3)); }
     m.castShadow = true; m.receiveShadow = true;
+    if (m.name.startsWith('Cliff_')) { m.material = rockMat; cliffMeshes.push(m); continue; }   // limestone cliffs (Phase 3): static, trimesh colliders
     if (m.name.startsWith('Terrain')) { terrain = m; continue; }
     const kind = m.name.startsWith('Drum') ? 'drum' : m.name.startsWith('Block') ? 'block' : 'static';
     g.computeBoundingBox(); boxUV(g, 0.42);
@@ -608,6 +609,9 @@ try {
     m.material = kind === 'static' ? staticMat : stoneMat;
     pieces.push({ mesh: m, kind, p0: m.position.clone(), q0: m.quaternion.clone(), bb: g.boundingBox.clone() });
   }
+  const cliffColliders = cliffMeshes.map(m => { m.updateMatrixWorld(true); const g = m.geometry.clone().applyMatrix4(m.matrixWorld);
+    return { v: new Float32Array(g.attributes.position.array), i: new Uint32Array(g.index.array) }; });
+  window.__cliffs = cliffMeshes.length;
   if (!terrain) throw new Error('No Terrain mesh in the scene');
   terrain.material = terrainMat; terrain.castShadow = true;
   const tg = terrain.geometry, tpos = tg.attributes.position, tcol = tg.attributes.color;
@@ -720,6 +724,7 @@ try {
     world = new RAPIER.World({ x: 0, y: -9.81, z: 0 }); world.timestep = 1 / 60;
     tpos.array.set(tpos0); tcol.array.set(tcol0); tmud.array.fill(0); tg.attributes.normal.array.set(tnorm0); tg.attributes.normal.needsUpdate = true; tpos.needsUpdate = tcol.needsUpdate = tmud.needsUpdate = true; rebuildGrid(); heightTex.needsUpdate = true;
     makeTerrainCollider();
+    for (const c of cliffColliders) world.createCollider(RAPIER.ColliderDesc.trimesh(c.v, c.i).setFriction(0.9).setRestitution(0.1));
     const s = new THREE.Vector3(), c = new THREE.Vector3();
     for (const p of pieces) {
       p.mesh.position.copy(p.p0); p.mesh.quaternion.copy(p.q0);
