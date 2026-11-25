@@ -393,6 +393,20 @@ Each phase lists: goal, work in Blender, work in the viewer, demo shot, before/a
 
 **Deliverables.** Viewer changes, drum fix in the scene and GLB if needed, phase record.
 
+### Phase 11 — Daybreak (`v11-daybreak`)
+
+**Goal.** The same scene on the morning after the storm, reached by an animated sunrise, and back to the storm by a sunset.
+
+**Viewer work.**
+1. A day/night toggle (menu button and `Y`) that animates the weather and time over ~20 s: the rain stops, the clouds thin and part, a pink dawn, the sun rises; reverse: sunset, then the clouds close and the storm returns.
+2. Morning after the storm: wet ground and puddles reflecting the sky, low mist that lifts and thins, sun shafts through the columns in the mist, clearing clouds.
+3. Sun: the moon light becomes the sun (direction, colour, intensity) with real-time shadows; the baked sky fill scaled for daylight; exposure adapted.
+4. Braziers die out with rising smoke; no automatic lightning or boulder waves by day.
+
+**Before/after.** `Y` itself compares night (v10) and day.
+
+**Acceptance.** Smooth 20 s transition both ways without pops; plausible daylight on stone, grass and puddles; no lightning or waves by day; within the frame budget.
+
 
 ## 6. Cross-phase dependencies and open decisions
 

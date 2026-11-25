@@ -6,7 +6,7 @@ Short, living status of the project. Update it every time a phase starts or clos
 
 | | |
 |---|---|
-| Latest validated version | `v10-showcase` (tag), folder `~/blender_bake_demo/temple_storm/v10_showcase/` |
+| Latest validated version | `v11-daybreak` (tag), folder `~/blender_bake_demo/temple_storm/v11_daybreak/` |
 | Phase in progress | None |
 | Next phase | None planned (see known limitations for follow-ups) |
 | Open decisions for the next phase | To be asked at the start of Phase 8 |
@@ -27,6 +27,7 @@ Short, living status of the project. Update it every time a phase starts or clos
 | `v08-fracture` | `temple_storm/v08_fracture/` (published from `page/`) | `/v08-fracture/` | `docs/phases/08-fracture/README.md` |
 | `v09-impacts-grass` | `temple_storm/v09_impacts_grass/` (published from `page/`) | `/v09-impacts-grass/` | `docs/phases/09-impacts-grass/README.md` |
 | `v10-showcase` | `temple_storm/v10_showcase/` (published from `page/`) | `/v10-showcase/` | `docs/phases/10-showcase/README.md` |
+| `v11-daybreak` | `temple_storm/v11_daybreak/` (published from `page/`) | `/v11-daybreak/` | `docs/phases/11-daybreak/README.md` |
 
 ## Decisions taken
 
@@ -58,6 +59,7 @@ Short, living status of the project. Update it every time a phase starts or clos
 | 2026-11-25 | 8 | Broken faces in **fresh, lighter, crystalline granite**; **large fragments break once more**; **all debris stays until Reset** (sleeping bodies, oldest frozen out of the simulation beyond a cap). |
 | 2026-11-25 | 9 | Grass **20-50 cm with occasional tall tufts**; **temple frozen** (boulders chip and bounce, nothing topples); **no optimisation pass first** (grass directly). |
 | 2026-11-25 | 10 | Intro as **one continuous flight** (<45 s, no clipping); beyond the map **near hills and far mountains**; free camera (WASD, arrows) **stops against the temple's stones**, kept in the map and above the ground. |
+| 2026-11-25 | 11 | Day: **morning after the storm** (wet ground, puddles, lifting mist, clearing clouds); **~20 s sunrise** (night, pink dawn, day) and **sunset then storm** back; braziers **die out with rising smoke**; **calm by day** (no automatic lightning or waves); toggle in the menu and `Y`. |
 
 ## Working setup
 

@@ -51,6 +51,7 @@ Work proceeds one plan step at a time. Each validated step is a commit tagged `v
 | `v08-fracture` | Boulders that break into pieces of themselves, from real contact forces, with continuous motion, fresh broken faces and a second rupture; debris stays until Reset. |
 | `v09-impacts-grass` | A storm-blown prairie that matches the ground and is flattened by rolling boulders; the temple stands and keeps the scars of every impact. |
 | `v10-showcase` | A continuous cinematic flight through every feature, an endless land under the storm, and free roaming with the keyboard and mouse. |
+| `v11-daybreak` | The morning after: a 20 s sunrise that clears the storm (pink dawn, lifting mist, sun shafts, braziers dying out), and a sunset that brings it back. |
 
 ## Controls
 
