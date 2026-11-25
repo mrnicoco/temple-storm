@@ -437,6 +437,10 @@ try {
     }
     return h;
   };
+  // The SSR mask is only given to a material while a multi-target pass is active (the main scene pass): in other passes
+  // (shadow maps) a material-only MRT matches no target and yields an empty WGSL output struct.
+  const setReflMask = (m, v) => { const node = mrt({ refl: v });
+    Object.defineProperty(m, 'mrtNode', { configurable: true, get: () => renderer.getMRT() ? node : null, set: () => {} }); };
   const waterFresnel = () => oneMinus(normalView.dot(positionView.normalize().negate()).clamp(0.0, 1.0)).pow(4.0).mul(0.85).add(0.15);
   const applyWet = (m, k = 1.0, shelter = true, puddles = false) => {
     const w = wetAt(shelter).mul(k), s = streaksAt();
@@ -449,7 +453,7 @@ try {
       m.roughnessNode = mix(m.roughnessNode, float(0.03), pd);
       m.normalNode = bumpFrom(ripples(positionWorld).mul(pd).mul(0.021), 1.0).normalize().add(m.normalNode).normalize();
       m.userData.puddle = pd;
-      m.mrtNode = mrt({ refl: vec2(pd.mul(waterFresnel()), m.roughnessNode) });             // SSR mask (Phase 7.4)
+      setReflMask(m, vec2(pd.mul(waterFresnel()), m.roughnessNode));                        // SSR mask (Phase 7.4)
     }
   };
 
@@ -677,7 +681,7 @@ try {
     m.colorNode = m.colorNode.mul(mix(float(1.0), float(0.4), pud));
     m.roughnessNode = mix(m.roughnessNode, float(0.03), pud);
     m.userData.puddle = pud;
-    m.mrtNode = mrt({ refl: PARAMS.get('ssrdbg') === 'force' ? vec2(1.0, 0.5) : vec2(pud.mul(waterFresnel()), m.roughnessNode) });   // SSR mask (Phase 7.4)
+    setReflMask(m, PARAMS.get('ssrdbg') === 'force' ? vec2(1.0, 0.5) : vec2(pud.mul(waterFresnel()), m.roughnessNode));   // SSR mask (Phase 7.4)
     return m;
   }
   const groundMat = groundMaterial();

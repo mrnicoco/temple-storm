@@ -37,6 +37,10 @@ Froxel grid ~0.5-1.1 ms; rain and fog layers ~0.25 ms; SSR the largest cost (mul
 | Parallax curtains: wrong speed, wind, thickness | Replaced by far drops |
 | `FB` already declared; `braziersOn` used before declaration | Renamed; initialisation moved |
 
+## Hotfix after publication
+
+The published page logged WGSL errors ("structures must have at least one member: OutputType"): materials carrying the SSR mask (`mrtNode`) were also compiled for passes without a multi-target setup (brazier shadow maps), where a material-only MRT matches no target. The mask is now given only while a multi-target pass is active. Fixed on `main` after the `v07-atmosphere` tag; the site serves the fixed page.
+
 ## Research notes
 
 Additive materials must not receive the fog colour (OpenGL, Unity and Irrlicht forums); exponential height fog (Unreal); froxel volumetrics (Wronski SIGGRAPH 2014, Hillaire SIGGRAPH 2015, Godot 4, The Last of Us Part II, a WebGPU port on the three.js forum).
