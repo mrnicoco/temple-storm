@@ -848,6 +848,7 @@ try {
       const fm = new THREE.Mesh(new THREE.PlaneGeometry(1.6 * k, 2.4 * k), flameMaterial(flameU, ph, sp));
       fm.position.set(x, y + 1.16 + 1.2 * k, z); fm.renderOrder = 3; scene.add(fm); return fm; });   // sim base on the coal bed
     const shimmer = new THREE.Mesh(new THREE.PlaneGeometry(1.3, 1.8), shimmerMat); shimmer.position.set(x, y + 2.9, z); shimmer.renderOrder = 5;
+    shimmer.visible = false;   // enabled by the render loop: during the warm-up it would read a canvas-format frame
     scene.add(shimmer); flames.push(shimmer);                                     // billboarded and toggled with the flames
     braziers.push({ x, y: y + 1.38, z, light, coalU, flameU, flames, bowl: BOWL[bi], lightBase: light.position.clone(), seed: Math.random() * 100, flare: 0, fl: 1 });
   }
