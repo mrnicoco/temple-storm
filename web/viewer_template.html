@@ -82,6 +82,7 @@ body.free #hint{opacity:1}
     <button class="b" id="bStrike">Lightning<kbd>L</kbd></button>
     <button class="b" id="bReset">Reset ruins<kbd>R</kbd></button>
     <button class="b" id="bTemple" style="grid-column:1/-1">Strike the temple<kbd>T</kbd></button>
+    <button class="b" id="bDay" style="grid-column:1/-1">Daybreak<kbd>Y</kbd></button>
     <button class="b" id="bStone">Endless land (v10)<kbd>C</kbd></button>
     <button class="b" id="bDensity">Dense particles<kbd>N</kbd></button>
     <button class="b" id="bPerf">Stats<kbd>P</kbd></button>
@@ -527,6 +528,8 @@ try {
   const MOON_COL = new THREE.Color('#9db3e0'), FLASH_COL = new THREE.Color('#e6ecff');
 
   // ---------------- sky dome ----------------
+  const DAY = { t: 0, target: 0, D: 0, rainMul: 1, fire: 1, smoke: 0, wasDay: false };
+  const DAYU = { k: uniform(0), dawn: uniform(0), cover: uniform(1), sunDir: uniform(new THREE.Vector3(0.8, -0.17, 0.47).normalize()), sunCol: uniform(new THREE.Color(1, 0.6, 0.35)) };   // Phase 11
   const skyU = { flash: uniform(0), flashDir: uniform(new THREE.Vector3(1, 0.4, 0).normalize()) };
   const cvec = c => { const k = new THREE.Color(c); return vec3(k.r, k.g, k.b); };
   const skyMat = new THREE.MeshBasicNodeMaterial({ side: THREE.BackSide, depthWrite: false, depthTest: false, fog: false });
@@ -542,7 +545,17 @@ try {
     col.assign(mix(col, cloudCol, cloud.mul(smoothstep(-0.05, 0.12, d.y))));
     const fl = pow(tmax(dot(d, skyU.flashDir), 0.0), 5.0);
     col.addAssign(vec3(0.55, 0.62, 0.85).mul(skyU.flash).mul(fl.mul(2.2).add(0.12)).mul(cloud.mul(1.2).add(0.35)));
-    return mix(cvec('#1c2430'), col, smoothstep(-0.03, 0.2, d.y));
+    const night = mix(cvec('#1c2430'), col, smoothstep(-0.03, 0.2, d.y));
+    // Daybreak (Phase 11): clear blue sky with a pink dawn, the sun's disk and glow, clouds parting (DAYU.cover).
+    const sd = DAYU.sunDir, mu = d.dot(sd).max(0.0);
+    let sky = mix(vec3(0.55, 0.62, 0.72), vec3(0.16, 0.32, 0.62), smoothstep(0.0, 0.55, d.y));
+    sky = mix(sky, sky.mul(vec3(1.25, 0.8, 0.85)), DAYU.dawn.mul(0.6));
+    sky = sky.add(vec3(1.0, 0.55, 0.32).mul(DAYU.dawn).mul(mu.pow(4.0)).mul(oneMinus(smoothstep(0.0, 0.45, d.y))).mul(1.4));
+    const dc = smoothstep(mix(float(0.32), float(0.62), oneMinus(DAYU.cover)), 0.85, c1.mul(0.65).add(c2.mul(0.5)));
+    const dCloud = mix(vec3(0.45, 0.47, 0.52), vec3(1.0, 0.97, 0.93), c2).mul(mix(vec3(1.0), vec3(1.2, 0.8, 0.75), DAYU.dawn)).mul(mu.pow(2.0).mul(0.5).add(0.6));
+    sky = mix(sky, dCloud, dc.mul(smoothstep(-0.05, 0.12, d.y)));
+    sky = sky.add(DAYU.sunCol.mul(mu.pow(900.0).mul(30.0).add(mu.pow(12.0).mul(0.6))).mul(oneMinus(dc.mul(0.85))));
+    return mix(night, mix(vec3(0.5, 0.56, 0.64), sky, smoothstep(-0.03, 0.2, d.y)), DAYU.k);
   })();
   const sky = new THREE.Mesh(new THREE.SphereGeometry(500, 48, 24), skyMat);
   sky.renderOrder = -10; sky.frustumCulled = false; scene.add(sky);
@@ -1379,7 +1392,7 @@ try {
     camera.updateMatrixWorld(); VF.invProj.value.copy(camera.projectionMatrixInverse); VF.camWorld.value.copy(camera.matrixWorld); VF.camPos.value.copy(camera.position);
     braziers.forEach((b, k) => VF.brz[k].value.set(b.light.position.x, b.light.position.y, b.light.position.z, braziersOn ? b.light.intensity : 0));
     VF.brzCol.value.copy(braziers[0].light.color);
-    VF.flashDir.value.copy(moon.position).normalize(); VF.flash.value = Math.max(0, moon.intensity - LIGHT.moon);
+    VF.flashDir.value.copy(moon.position).normalize(); VF.flash.value = Math.max(0, moon.intensity - LIGHT.moon) * (1 - DAY.D * 0.85);   // by day: sun shafts in the mist
     VF.amb.value.copy(scene.fog.color).multiplyScalar(1 / 0.9);
     VF.prevView.value.copy(vfLast.view); VF.prevProj.value.copy(vfLast.proj);
     VF.alpha.value = !vfLast.valid ? 1.0 : VF.flash.value > 0.05 ? 0.5 : 0.12;        // lightning: little history, no smeared flash
@@ -1426,7 +1439,7 @@ try {
     m.roughnessNode = float(0.95); m.metalnessNode = float(0.0);
     m.outputNode = Fn(() => {
       const I = froxelAt(positionView), e = oneMinus(positionView.length().sub(80.0).max(0.0).mul(-0.0022).exp());
-      return vec4(mix(output.rgb.mul(I.w).add(I.xyz), cvec('#1c2430').mul(I.w).add(I.xyz), e), output.a);
+      return vec4(mix(output.rgb.mul(I.w).add(I.xyz), HFOG.color.mul(I.w).add(I.xyz), e), output.a);
     })();
     const mesh = new THREE.Mesh(g, m); mesh.frustumCulled = false; mesh.castShadow = mesh.receiveShadow = false; scene.add(mesh);
     return mesh;
@@ -1728,6 +1741,45 @@ try {
     while (pendingRupture.length) { const [o, f, pt] = pendingRupture.shift(); rupture(o, f, pt); }
   }
   function syncFracDebris() { for (const d of fracDebris) if (!d.frozen && !d.body.isSleeping()) { syncMesh(d); d.mesh.scale.setScalar(d.mesh.scale.x); } }
+  // ---------------- daybreak (Phase 11) ----------------
+  // One state t from 0 (storm night) to 1 (morning after the storm) moving at constant speed over 20 s toward its target;
+  // every element follows its own curve of t (the sunset is the same curves backwards).
+  const _sunCol = new THREE.Color(), _white = new THREE.Color(1, 0.88, 0.72),   // early-morning gold
+   DAY_FOG = new THREE.Color(0.5, 0.56, 0.64), DAWN_FOG = new THREE.Color(0.55, 0.42, 0.42);
+  const HFOG0 = { dens: HFOG.dens.value, fall: HFOG.fall.value };
+  let userRain = 0.8;
+  function applyDay(dt) {
+    if (DAY.t !== DAY.target) DAY.t = DAY.target > DAY.t ? Math.min(DAY.target, DAY.t + dt / 20) : Math.max(DAY.target, DAY.t - dt / 20);
+    const t = DAY.t, ss = smoothstepJS;
+    const D = ss(0.15, 0.75, t); DAY.D = D;
+    const el = THREE.MathUtils.degToRad(lerp(-10, 28, ss(0.2, 1.0, t)));
+    const dawn = ss(0.2, 0.45, t) * (1 - ss(0.6, 0.9, t));
+    DAYU.sunDir.value.set(0.82 * Math.cos(el), Math.sin(el), 0.48 * Math.cos(el)).normalize();
+    DAYU.k.value = D; DAYU.dawn.value = dawn; DAYU.cover.value = 1 - ss(0.1, 0.7, t);
+    _sunCol.setRGB(1, 0.55, 0.3).lerp(_white, ss(0.03, 0.35, el)); DAYU.sunCol.value.copy(_sunCol);
+    if (D > 0.001) {                                                                  // the moon light becomes the sun
+      moon.position.copy(DAYU.sunDir.value).multiplyScalar(80);
+      moon.intensity = lerp(moon.intensity, 6.0 * ss(-0.03, 0.26, el), D); moon.color.lerp(_sunCol, D);
+      hemi.intensity = lerp(hemi.intensity, 0.9 * (0.25 + 0.75 * ss(-0.05, 0.3, el)), D);
+      LMU.moon.value = lerp(LMU.moon.value, 0, D); LMU.sky.value = hemi.intensity / 0.8;   // baked moon comes from the wrong side by day
+      DAY.wasDay = true;
+    } else if (DAY.wasDay) { moon.position.set(-42, 52, 22); DAY.wasDay = false; }
+    renderer.toneMappingExposure = lerp(1.3, 0.75, D);
+    scene.fog.color.copy(FOG).lerp(DAWN_FOG, dawn * 0.6).lerp(DAY_FOG, D * (1 - dawn * 0.5));
+    const mistUp = Math.sin(Math.PI * clamp((t - 0.25) / 0.7, 0, 1));                 // morning mist: thick and low, then lifting
+    HFOG.dens.value = lerp(HFOG0.dens, 0.006, D) + 0.03 * mistUp; HFOG.fall.value = lerp(HFOG0.fall, 0.6, D);
+    VF.mist.value = lerp(0.08, 0.015, D); VF.edge.value = lerp(landMesh.visible ? 0.035 : 0.12, 0.02, D); GRS.wind.value = lerp(1, 0.35, D);
+    DAY.rainMul = 1 - ss(0.0, 0.25, t); DAY.fire = 1 - ss(0.25, 0.45, t); DAY.smoke = ss(0.3, 0.45, t) * (1 - ss(0.6, 0.85, t));
+    rainLevel = userRain * DAY.rainMul;
+  }
+  function setDay(on) {
+    if (introT >= 0) return;
+    DAY.target = on ? 1 : 0;
+    $('bDay').textContent = ''; $('bDay').append(on ? 'Back to the storm' : 'Daybreak', Object.assign(document.createElement('kbd'), { textContent: 'Y' }));
+    cmpEl.textContent = on ? 'Daybreak: the storm passes' : 'Sunset: the storm returns'; cmpEl.classList.add('show');
+    clearTimeout(cmpTimer); cmpTimer = setTimeout(() => cmpEl.classList.remove('show'), 2200);
+  }
+  $('bDay').onclick = () => setDay(DAY.target < 0.5);
   function setPhase10(on) {                                                         // C: endless land (Phase 10) vs v09 world edge
     landMesh.visible = on; VF.edge.value = on ? 0.035 : 0.12;
     $('bStone').textContent = ''; $('bStone').append(on ? 'Endless land (v10)' : 'Endless land (v09)', Object.assign(document.createElement('kbd'), { textContent: 'C' }));
@@ -2206,7 +2258,7 @@ try {
 
   // ---------------- UI ----------------
   let rainLevel = 0.8, autoWaves = true, nextWave = 9;
-  $('rain').oninput = e => { rainLevel = +e.target.value; $('rainv').textContent = Math.round(rainLevel * 100) + '%'; };
+  $('rain').oninput = e => { userRain = +e.target.value; $('rainv').textContent = Math.round(rainLevel * 100) + '%'; };
   $('auto').onchange = e => autoWaves = e.target.checked;
   $('freq').onchange = e => { frequent = e.target.checked; nextStrike = Math.min(nextStrike, 1); };
   $('hq').onchange = e => {
@@ -2283,7 +2335,7 @@ try {
   addEventListener('keydown', e => {
     if (e.target.tagName === 'INPUT') return;
     const k = e.key.toLowerCase();
-    if (k === 'b') { if (DEMO && (DEMO_MODE === 'colonnade' || DEMO_MODE === 'brazier')) toggleBraziers(); else release(); } else if (k === 'l') triggerStrike(); else if (k === 'r') reset(); else if (k === 't') strikeTemple(true); else if (k === 'c') setPhase10(!landMesh.visible); else if (k === 'g') setPhase9(!grassOn); else if (k === 'x') setFracture(!fracOn); else if (k === 'h') setAtmosphere(!atmosphere); else if (k === 'o') slowMo = !slowMo; else if (k === 'j') setRealLightning(!realLightning); else if (k === 'f') setLivingFire(!livingFire); else if (k === 'k') setLightmaps(!lmOn); else if (k === 'n') setDensity(DENS > 1 ? 1 : 10); else if (k === 'm') $('ui').classList.toggle('collapsed'); else if (k === 'p') togglePerf();
+    if (k === 'b') { if (DEMO && (DEMO_MODE === 'colonnade' || DEMO_MODE === 'brazier')) toggleBraziers(); else release(); } else if (k === 'l') triggerStrike(); else if (k === 'r') reset(); else if (k === 't') strikeTemple(true); else if (k === 'c') setPhase10(!landMesh.visible); else if (k === 'y') setDay(DAY.target < 0.5); else if (k === 'g') setPhase9(!grassOn); else if (k === 'x') setFracture(!fracOn); else if (k === 'h') setAtmosphere(!atmosphere); else if (k === 'o') slowMo = !slowMo; else if (k === 'j') setRealLightning(!realLightning); else if (k === 'f') setLivingFire(!livingFire); else if (k === 'k') setLightmaps(!lmOn); else if (k === 'n') setDensity(DENS > 1 ? 1 : 10); else if (k === 'm') $('ui').classList.toggle('collapsed'); else if (k === 'p') togglePerf();
     else if (k === 'escape' && introT >= 0) endIntro();
   });
   const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
@@ -2425,17 +2477,18 @@ try {
       controls.update();
       const minY = heightAt(camera.position.x, camera.position.z) + 1.2;
       if (camera.position.y < minY) camera.position.y = minY;
-      if (autoWaves) { nextWave -= dt; if (nextWave <= 0) { releaseBoulders(rand(1, 4) | 0); nextWave = rand(11, 18); } }
+      if (autoWaves && DAY.t < 0.05) { nextWave -= dt; if (nextWave <= 0) { releaseBoulders(rand(1, 4) | 0); nextWave = rand(11, 18); } }
     }
     shakeAmp *= Math.exp(-dt * 3.2);
     shakeOff.set(vnoise3(time * 9, 1.3, 0) - 0.5, vnoise3(time * 9, 7.1, 0) - 0.5, vnoise3(time * 9, 3.7, 4) - 0.5).multiplyScalar(shakeAmp * 0.5);
     camera.position.add(shakeOff);
 
     // storm
-    updateLightning(dt);
+    if (DAY.t < 0.05) updateLightning(dt); else flash = 0;                          // calm by day (Phase 11)
     moon.intensity = LIGHT.moon + flash * 9; moon.color.copy(MOON_COL).lerp(FLASH_COL, clamp(flash, 0, 1));
     hemi.intensity = LIGHT.sky + flash * 3.5;
     LMU.moon.value = moon.intensity / 1.1; LMU.sky.value = hemi.intensity / 0.8;
+    applyDay(rawDt);                                                                 // Phase 11: daybreak overrides
     LMU_COOL_T.value = LM_META.lm_terrain_cool.weights.moon * LMU.moon.value + LM_META.lm_terrain_cool.weights.sky * LMU.sky.value;   // lightning boosts the baked moon and sky
     sky.position.copy(camera.position);
     skyU.flash.value = flash; gradeU.flash.value = flash;
@@ -2447,7 +2500,9 @@ try {
     // particle emitters
     for (const b of braziers) {
       const fl = fireSignal(b, time, dt); b.fl = fl;
-      b.light.intensity = braziersOn ? LIGHT.fire * fl * (1 - rainLevel * 0.15) : 0;
+      b.light.intensity = braziersOn ? LIGHT.fire * fl * (1 - rainLevel * 0.15) * DAY.fire : 0;   // Phase 11: dies out at daybreak
+      if (DAY.smoke > 0.02 && Math.random() < DAY.smoke * dt * 14)                   // rising grey smoke from the dying fire
+        smoke.emit(b.x + rand(-0.2, 0.2), b.y + 0.5, b.z + rand(-0.2, 0.2), rand(-0.15, 0.15), rand(0.5, 0.9), rand(-0.15, 0.15), rand(5, 8), 0.3, 1.8, 0.35, 0.34, 0.33, 0.35);
       LMU[b.x < 0 ? 'brazierL' : 'brazierR'].value = b.light.intensity / 28;          // baked glow follows the flicker
       if (livingFire) {                                                              // colour follows intensity; the light follows the flames
         b.light.color.copy(COL_DIM).lerp(COL_BRIGHT, clamp((fl - 0.55) / 0.8, 0, 1));
@@ -2455,9 +2510,9 @@ try {
           b.lightBase.z + (vnoise3(time * 2.3, b.seed, 6) - 0.5) * 0.12);
       } else { b.light.color.copy(COL_V04); b.light.position.copy(b.lightBase); }
       b.bowl.src.value.set(b.x, b.y + 0.42 + b.flare * 0.2, b.z); b.bowl.rs.value = 0.26 + b.flare * 0.15;   // the flame body follows the fire
-      for (const fm of b.flames) { fm.visible = braziersOn && livingFire; fm.rotation.y = Math.atan2(camera.position.x - b.x, camera.position.z - b.z); }
-      b.flameU.value = fl; WIND_U.value = clamp(wind.x * 0.25, -1.5, 1.5);
-      if (!braziersOn) { b.coalU.value = 0.06; continue; }                            // embers barely glowing
+      for (const fm of b.flames) { fm.visible = braziersOn && livingFire && DAY.fire > 0.02; fm.rotation.y = Math.atan2(camera.position.x - b.x, camera.position.z - b.z); }
+      b.flameU.value = fl * DAY.fire; WIND_U.value = clamp(wind.x * 0.25, -1.5, 1.5);
+      if (!braziersOn || DAY.fire < 0.02) { b.coalU.value = 0.06; continue; }                            // embers barely glowing
       b.coalU.value = fl;                                                             // coals glow with the fire
       for (let i = 0, nf = livingFire ? 0 : (DENS > 1 ? 10 : 4); i < nf; i++) {         // particle flames only in the v04 comparison
         const k = rand(0.6, 1.3) * (livingFire ? 0.75 + 0.25 * fl : 1);
@@ -2494,7 +2549,7 @@ try {
       if (near && !fracDemoFlash) { fracDemoFlash = true; triggerStrike(); }               // lightning lights the impact in the night
       slowMo = near || (fracLast && simTime - fracLast.t < 0.6);
     }
-    WET.value = atmosphere ? Math.min(1, rainLevel / 0.6) : 0;
+    WET.value = atmosphere ? Math.max(Math.min(1, rainLevel / 0.6), 0.85 * DAY.D) : 0;   // still wet the morning after
     updateTrample(dt);                                                               // Phase 9 grass
     roam(rawDt);                                                                     // Phase 10 free roaming
     if (grassOn) for (const c of grassComputes) renderer.compute(c);                       // wet with the rain; dry in the v06 comparison
@@ -2529,7 +2584,7 @@ try {
     }
   });
   window.__storm = { ok: true, pieces: pieces.length, get boulders() { return boulders.length; }, get chunks() { return chunks.length; },
-    get disturbed() { return pieces.filter(p => p.kind !== 'static' && p.mesh.position.distanceTo(p.p0) > 0.6).length; }, skip: () => endIntro(), strikeTemple: () => strikeTemple(), sfx, renderer, setDensity, setGranite, setGround, setLightmaps, setLivingFire, FIRE, braziers, LIGHT, embers, setRealLightning, strikeTemple, scorches, setAtmosphere, HFOG, RAINL, VF, setFracture, fracDebris, boulders, FRAC, setPhase9, GRS, refreshGrassHeights, introCheck, introPreview, setPhase10, piecesList: pieces, terrainMesh: terrain, DMG, get dmgCount() { return dmgCount; }, spawnRock, get fracLast() { return fracLast; }, get slowMo() { return slowMo; }, set slowMo(v) { slowMo = v; }, get strike() { return strike; }, BU, get lmCool() { return LM_COOL.value; }, set lmCool(v) { LM_COOL.value = v; }, get lmWarm() { return LM_WARM.value; }, set lmWarm(v) { LM_WARM.value = v; }, toggleBraziers: () => toggleBraziers(), get demoDrift() { return demoDrift; }, set demoDrift(v) { demoDrift = v; }, get perf() { return window.__perf; }, introAt: t => { introT = t; }, release, camera, controls, dustBurst, flash: () => flash,
+    get disturbed() { return pieces.filter(p => p.kind !== 'static' && p.mesh.position.distanceTo(p.p0) > 0.6).length; }, skip: () => endIntro(), strikeTemple: () => strikeTemple(), sfx, renderer, setDensity, setGranite, setGround, setLightmaps, setLivingFire, FIRE, braziers, LIGHT, embers, setRealLightning, strikeTemple, scorches, setAtmosphere, HFOG, RAINL, VF, setFracture, fracDebris, boulders, FRAC, setPhase9, GRS, refreshGrassHeights, introCheck, introPreview, setPhase10, setDay, DAY, piecesList: pieces, terrainMesh: terrain, DMG, get dmgCount() { return dmgCount; }, spawnRock, get fracLast() { return fracLast; }, get slowMo() { return slowMo; }, set slowMo(v) { slowMo = v; }, get strike() { return strike; }, BU, get lmCool() { return LM_COOL.value; }, set lmCool(v) { LM_COOL.value = v; }, get lmWarm() { return LM_WARM.value; }, set lmWarm(v) { LM_WARM.value = v; }, toggleBraziers: () => toggleBraziers(), get demoDrift() { return demoDrift; }, set demoDrift(v) { demoDrift = v; }, get perf() { return window.__perf; }, introAt: t => { introT = t; }, release, camera, controls, dustBurst, flash: () => flash,
     get bpos() { return boulders.map(b => b.mesh.position.toArray().map(v => +v.toFixed(1))).concat(['sim', +simTime.toFixed(1), 'chunks', chunks.length]); },
     get disturbedNames() { return pieces.filter(p => p.kind !== 'static' && p.mesh.position.distanceTo(p.p0) > 0.6).map(p => p.mesh.name + ':' + p.mesh.position.distanceTo(p.p0).toFixed(1)); } };
 } catch (err) {
