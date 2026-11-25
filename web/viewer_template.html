@@ -984,7 +984,10 @@ try {
     // (does not reach the horizon). It is what makes the shafts between the columns visible.
     const mistR = smoothstep(30.0, 15.0, vec2(P.x, P.z).length());
     const sigT = HFOG.dens.mul(HFOG.fall.negate().mul(P.y.sub(HFOG.base)).exp()).add(HFOG.veil)
-      .add(VF.mist.mul(mistR).mul(P.y.negate().div(3.0).exp().min(1.0)));
+      .add(VF.mist.mul(mistR).mul(P.y.negate().div(3.0).exp().min(1.0)))
+      // World edge: the terrain stops at 65 m; a dense ring (42-62 m, thinning with height) veils the far ground and the low
+      // sky through the same volume, so they reach the same colour at the horizon (no line where the world ends).
+      .add(smoothstep(42.0, 62.0, P.x.abs().max(P.z.abs())).mul(0.12).mul(P.y.negate().div(35.0).exp().min(1.0)));
     const V = normalize(P.sub(VF.camPos));
     let L = VF.amb.mul(1.0);                                                    // ambient: thick fog tends to the night mist colour
     for (const b of VF.brz) {
