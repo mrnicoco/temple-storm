@@ -790,13 +790,15 @@ try {
     return m;
   }
   const braziers = [], bronzeMat = bronzeMaterial();
+  const standMat = bronzeMaterial(); standMat.colorNode = standMat.colorNode.mul(BOWL_SHADE);   // the stand is under the bowl: in its penumbra
   for (const side of ['L', 'R']) {
     const parts = Object.fromEntries(brazierMeshes.filter(m => m.name.startsWith('Brazier_' + side + '_')).map(m => [m.name.split('_')[2], m]));
     const x = parts.Bowl.position.x, z = parts.Bowl.position.z, y = parts.Bowl.position.y;   // stands on the sculpted terrain
     const coalU = uniform(1.0), coalMat = coalsMaterial(coalU);
     // The bowl and the stand cast shadows (the fire cannot light the ground through the bronze); the flames are a wide
     // source, so the shadows are softened (resolution and filter radius below).
-    for (const [k, m] of Object.entries(parts)) { m.material = k === 'Coals' ? coalMat : bronzeMat; m.castShadow = k === 'Stand'; m.receiveShadow = true; }   // the bowl's shadow is computed (BOWL)
+    // No part casts a shadow from the flame: the bowl's shadow is computed (BOWL), and the stand stands inside it.
+    for (const [k, m] of Object.entries(parts)) { m.material = k === 'Coals' ? coalMat : k === 'Stand' ? standMat : bronzeMat; m.castShadow = false; m.receiveShadow = true; }
     const bi = side === 'L' ? 0 : 1; BOWL[bi].lip.value.set(x, y + 1.47, z);
     const light = new THREE.PointLight('#ff8a3c', 28, 0, 2); light.position.set(x, y + 2.1, z); scene.add(light);
     if (PARAMS.get('bshadow') !== '0') {                                          // Phase 5: both braziers cast shadows (512 px per cube face)
