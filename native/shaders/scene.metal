@@ -415,6 +415,105 @@ fragment float4 fs_scene(VOut in [[stage_in]], constant Frame& F [[buffer(1)]], 
     return float4(mix(F.fog.rgb, c, exp(-d * d)), 1.0);
 }
 
+
+// ================= grass (v11 Phase 9) =================
+// A compute pass per layer places the tufts on the fine relief, keeps only those with grass, and only those in view
+// (frustum test), and appends them to a compact buffer with an indirect instance count: the vertex stage then runs only
+// for visible tufts. Each tuft is 3 thin blades of 5 triangles, shaped and blown by the storm wind in the vertex stage.
+struct GrassLayer { float spacing; int N; float wMul; float f0; float f1; float f2; float f3; float pad; };
+struct Tuft { float4 a; float4 b; float4 c; };   // a: x, ground, z, height; b: angle, gust, trample, dry; c: ground grass colour
+
+constant float3 WIND = float3(4.5, 0.0, 2.2);
+static float grassHash(float2 c) { return fract(sin(dot(c, float2(12.9898, 78.233))) * 43758.5453); }
+
+kernel void grass_fill(uint id [[thread_position_in_grid]], constant Frame& F [[buffer(0)]], constant GrassLayer& G [[buffer(1)]],
+                       device Tuft* out [[buffer(2)]], device atomic_uint* args [[buffer(3)]],
+                       texture2d<float> splat [[texture(0)]], texture2d<float> fineH [[texture(1)]], texture2d<float> occ [[texture(2)]],
+                       texture2d<float> weather [[texture(3)]], texture2d<float> grassTex [[texture(4)]]) {
+    if (id >= uint(G.N * G.N)) return;
+    constexpr sampler sc(filter::linear, address::clamp_to_edge, mip_filter::linear);
+    constexpr sampler sr(filter::linear, address::repeat, mip_filter::linear);
+    float fid = float(id), iz = floor(fid / G.N), ix = fid - iz * G.N;
+    float2 cam = F.camPos.xz;
+    float2 cell = float2(ix, iz) + floor(cam / G.spacing) - G.N / 2;
+    float h1 = grassHash(cell), h2 = grassHash(cell + 17.3), h3 = grassHash(cell + 41.7), h4 = grassHash(cell + 7.1), h5 = grassHash(cell + 91.3), h6 = grassHash(cell + 3.9);
+    float2 xz = (cell + float2(h1, h2)) * G.spacing;
+    float d = length(xz - cam);
+    float fade = smoothstep(G.f0, G.f1, d) * (1.0 - smoothstep(G.f2, G.f3, d));
+    if (fade <= 0.0) return;
+    float4 sp = splat.sample(sc, float2((xz.x + 65.0) / 130.0, 1.0 - (-xz.y + 65.0) / 130.0), level(0));
+    float grassAmt = 1.0 - saturate(sp.x * 0.8 + sp.y * 1.2 + sp.z * 1.6);
+    if (h3 >= grassAmt * 0.95) return;
+    const float FN = 641.0, FSTEP = 130.0 / 640.0;
+    float ground = fineH.sample(sc, ((xz + 65.0) / FSTEP + 0.5) / FN, level(0)).x;
+    float2 ouv = (xz + F.occ.x) / (F.occ.x * 2.0);
+    if (all(ouv > 0.0) && all(ouv < 1.0) && occ.sample(sc, float2(ouv.x, 1.0 - ouv.y), level(0)).x * F.occ.y > ground + 0.15) return;   // never on stone
+    float H = mix(0.2, 0.5, h4) * (h5 < 0.04 ? 2.2 : 1.0) * fade;
+    // frustum test on the tuft's base and tip (with a margin for the bending)
+    float4 c0 = F.viewProj * float4(xz.x, ground, xz.y, 1.0), c1 = F.viewProj * float4(xz.x, ground + H, xz.y, 1.0);
+    float m = 1.15;
+    bool in0 = c0.w > 0.0 && all(abs(c0.xy) < c0.w * m + 0.6), in1 = c1.w > 0.0 && all(abs(c1.xy) < c1.w * m + 0.6);
+    if (!in0 && !in1) return;
+    float t = F.camPos.w;
+    float gust = noise3(float3(xz * 0.12 - WIND.xz * (t * 0.05), t * 0.3)) * 0.5 + 0.5;
+    float dry = smoothstep(0.45, 0.75, noise3(float3(xz * 0.08, 3.0)) * 0.5 + 0.5) * 0.8 + h5 * 0.2;
+    float macro = smoothstep(0.15, 0.85, weather.sample(sr, float2(xz.x, -xz.y) / 45.0, level(0)).x);
+    float3 gc = grassTex.sample(sr, float2(xz.x, -xz.y) / 2.4, level(3)).rgb * mix(0.82, 1.12, macro);
+    gc = mix(gc, gc * float3(1.18, 1.06, 0.78), smoothstep(0.45, 0.8, macro) * 0.7);
+    uint k = atomic_fetch_add_explicit(&args[1], 1u, memory_order_relaxed);
+    out[k].a = float4(xz.x, ground, xz.y, H);
+    out[k].b = float4(h6 * 6.2832, gust * 1.1 + 0.3, 0.0, dry);       // trample (z) comes with the physics, 12.4
+    out[k].c = float4(gc, 1.0);
+}
+
+struct GOut { float4 pos [[position]]; float3 pw; float3 n; float y; float dry; float k; float3 gc; };
+
+vertex GOut vs_grass(uint vid [[vertex_id]], uint iid [[instance_id]], const device packed_float3* blade [[buffer(0)]],
+                     const device Tuft* tufts [[buffer(1)]], constant Frame& F [[buffer(2)]], constant GrassLayer& G [[buffer(3)]]) {
+    float3 ab = float3(blade[vid]);
+    Tuft tf = tufts[iid];
+    float4 a = tf.a, bb = tf.b;
+    float t = F.camPos.w, k = ab.z, th = bb.x + k * 2.1;
+    float3 jitter = float3(cos(k * 1.7 + th), 0.0, sin(k * 1.3 + th)) * 0.035 * G.wMul;
+    float H = a.w * (k * 0.17 + 0.83);
+    float3 sideD = float3(cos(th), 0.0, sin(th)), leanD = float3(-sin(th), 0.0, cos(th));
+    float3 wdir = normalize(WIND + float3(0.001, 0.0, 0.0));
+    // storm wind: rest lean downwind, two travelling wave trains (3.2 and 5.5 m/s), per-tuft flutter, sideways whip
+    float along = a.x * wdir.x + a.z * wdir.z, across = a.z * wdir.x - a.x * wdir.z;
+    float w1 = sin(along * 0.45 - t * 3.2), w2 = sin(along * 1.3 + across * 0.6 - t * 5.5);
+    float gustF = clamp(w1 * 0.35 + w2 * 0.25 + 0.5 + (bb.y - 0.8) * 0.5, 0.0, 1.4);
+    float flutter = sin(t * (bb.x * 0.5 + 5.0) + bb.x * 5.0 + k * 1.9) * 0.25;
+    float blow = (gustF * 1.1 + 0.6) + flutter;
+    float3 perpD = float3(-wdir.z, 0.0, wdir.x);
+    float3 bendDir = normalize(wdir * max(blow, 0.05) + perpD * (flutter * 1.6) + leanD * 0.2 + leanD * (bb.z * 2.0));
+    float phi = clamp((blow * 0.9 + 0.2 + k * 0.12 + bb.z * 1.35) * ab.y, 0.0, 1.5);
+    float w = 0.008 * G.wMul * (1.0 - smoothstep(0.55, 1.0, ab.y) * 0.9);
+    float3 P = a.xyz + jitter + sideD * (ab.x * w) + float3(0, 1, 0) * (H * ab.y * cos(phi * 0.5)) + bendDir * (H * ab.y * sin(phi * 0.5));
+    GOut o;
+    o.pos = F.viewProj * float4(P, 1.0);
+    o.pw = P;
+    o.n = normalize(leanD + float3(0.0, 0.8, 0.0));
+    o.y = ab.y; o.dry = bb.w; o.k = k; o.gc = tf.c.rgb;
+    return o;
+}
+
+fragment float4 fs_grass(GOut in [[stage_in]], constant Frame& F [[buffer(1)]]) {
+    float wet = F.lmGain.w;
+    float3 tuft = mix(in.gc, in.gc * float3(1.25, 1.12, 0.8), in.dry * 0.5);
+    Surface s;
+    s.albedo = tuft * mix(0.45, 1.25, in.y) * (in.k * 0.12 + 0.88) * mix(1.0, 0.8, wet);
+    s.rough = mix(0.85, 0.38, wet); s.metal = 0.0; s.n = in.n; s.emissive = 0.0;
+    float3 V = normalize(F.camPos.xyz - in.pw);
+    float3 c = s.albedo * mix(F.hemiGround.rgb, F.hemiSky.rgb, s.n.y * 0.5 + 0.5) * M_1_PI_F;
+    for (int i = 0; i < 2; i++) {                                  // v11: grass receives no shadows
+        float3 Ld = F.brzPos[i].xyz - in.pw; float d2 = dot(Ld, Ld);
+        c += directLight(s, s.n, V, Ld * rsqrt(d2), F.brzCol[i].rgb / max(d2, 0.01));
+    }
+    c += directLight(s, s.n, V, F.moonDir.xyz, F.moonCol.rgb);
+    float d = distance(in.pw, F.camPos.xyz) * F.fog.w;
+    return float4(mix(F.fog.rgb, c, exp(-d * d)), 1.0);
+}
+
 // ---- tone mapping: three.js ACESFilmicToneMapping, then sRGB by the target format ----
 struct FsOut { float4 pos [[position]]; float2 uv; };
 vertex FsOut vs_full(uint vid [[vertex_id]]) {

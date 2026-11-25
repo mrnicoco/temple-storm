@@ -1,6 +1,6 @@
 //! Temple of the Storm — native Metal viewer (Phase 12).
 //! 12.1: window, CAMetalLayer, frame timing.  12.2: the Blender scene with its baked lighting, measurement shots.
-//! Keys: 1-8 measurement shots, Esc quits.  Env: TEMPLE_ASSETS (folder), TEMPLE_SHOT (name), TEMPLE_CAPTURE (png path),
+//! Keys: 1-8 measurement shots, G grass on/off, Esc quits.  Env: TEMPLE_ASSETS (folder), TEMPLE_SHOT (name), TEMPLE_CAPTURE (png path),
 //! TEMPLE_EXIT_AFTER (seconds, prints a JSON summary).
 #![allow(unused_unsafe)]
 
@@ -54,6 +54,7 @@ struct App {
     shot: usize,
     report: Vec<(f64, f64)>,
     load_ms: f64,
+    tufts: Vec<u32>,
 }
 
 fn attach_layer(window: &Window, device: &ProtocolObject<dyn MTLDevice>) -> Retained<CAMetalLayer> {
@@ -95,6 +96,7 @@ impl App {
         self.last = now;
         if let Some(cb) = self.pending.take() {
             unsafe { cb.waitUntilCompleted() };
+            if let Some(g) = &self.gpu { self.tufts = g.renderer.grass_counts(); }
             let gpu_ms = unsafe { (cb.GPUEndTime() - cb.GPUStartTime()) * 1000.0 };
             if gpu_ms > 0.0 { self.stats.gpu_ms_sum += gpu_ms; self.stats.gpu_n += 1; }
         }
@@ -131,7 +133,7 @@ impl App {
             let fps = st.frames as f64 / span;
             let gpu = if st.gpu_n > 0 { st.gpu_ms_sum / st.gpu_n as f64 } else { 0.0 };
             if let Some(w) = &self.window {
-                w.set_title(&format!("Temple of the Storm — native Metal | shot {} | {:.1} FPS | GPU {:.2} ms", SHOTS[self.shot].0, fps, gpu));
+                w.set_title(&format!("Temple of the Storm — native Metal | shot {} | {:.1} FPS | GPU {:.2} ms | tufts {:?}", SHOTS[self.shot].0, fps, gpu, self.tufts));
             }
             self.report.push((fps, gpu));
             *st = Stats { total_frames: st.total_frames, ..Default::default() };
@@ -175,9 +177,10 @@ impl ApplicationHandler for App {
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::KeyboardInput { event: KeyEvent { logical_key, state: ElementState::Pressed, .. }, .. } => match logical_key {
                 Key::Named(NamedKey::Escape) => el.exit(),
-                Key::Character(c) => if let Some(d) = c.chars().next().and_then(|c| c.to_digit(10)) {
-                    if (1..=8).contains(&d) { self.shot = d as usize - 1; }
-                },
+                Key::Character(c) => {
+                    if let Some(d) = c.chars().next().and_then(|c| c.to_digit(10)) { if (1..=8).contains(&d) { self.shot = d as usize - 1; } }
+                    if c.as_str() == "g" { if let Some(g) = &mut self.gpu { g.renderer.grass_on = !g.renderer.grass_on; } }
+                }
                 _ => {}
             },
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.resize(),
@@ -197,12 +200,12 @@ fn main() {
     let shot = std::env::var("TEMPLE_SHOT").ok().and_then(|s| SHOTS.iter().position(|x| x.0 == s)).unwrap_or(2);
     let el = EventLoop::new().expect("event loop");
     let now = Instant::now();
-    let mut app = App { window: None, gpu: None, start: now, last: now, stats: Stats::default(), pending: None, exit_after, capture, shot, report: Vec::new(), load_ms: 0.0 };
+    let mut app = App { window: None, gpu: None, start: now, last: now, stats: Stats::default(), pending: None, exit_after, capture, shot, report: Vec::new(), load_ms: 0.0, tufts: Vec::new() };
     el.run_app(&mut app).expect("run");
     let r: Vec<_> = app.report.iter().skip(2).collect();
     if !r.is_empty() {
         let fps = r.iter().map(|x| x.0).sum::<f64>() / r.len() as f64;
         let gpu = r.iter().map(|x| x.1).sum::<f64>() / r.len() as f64;
-        println!("{{\"shot\":\"{}\",\"fps\":{:.1},\"gpu_ms\":{:.3},\"frames\":{},\"load_ms\":{:.0}}}", SHOTS[app.shot].0, fps, gpu, app.stats.total_frames, app.load_ms);
+        println!("{{\"shot\":\"{}\",\"fps\":{:.1},\"gpu_ms\":{:.3},\"frames\":{},\"load_ms\":{:.0},\"tufts\":{:?}}}", SHOTS[app.shot].0, fps, gpu, app.stats.total_frames, app.load_ms, app.tufts);
     }
 }

@@ -50,6 +50,19 @@ struct Draw { model: Mat4, ext: Vec4, tint: Vec4, kind: i32, pad: [i32; 3] }
 
 struct Caster { draw: usize, center: Vec3, radius: f32 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct GrassLayer { spacing: f32, n: i32, w_mul: f32, f0: f32, f1: f32, f2: f32, f3: f32, pad: f32 }
+
+/// One grass layer: tufts placed by a compute pass, drawn with an indirect instance count.
+struct Grass { layer: GrassLayer, tufts: Buf, args: Buf }
+
+fn f32_to_f16(v: f32) -> u16 {
+    let b = v.to_bits(); let sign = ((b >> 16) & 0x8000) as u16;
+    let e = ((b >> 23) & 0xff) as i32 - 127 + 15; let m = b & 0x7fffff;
+    if e <= 0 { sign } else if e >= 31 { sign | 0x7c00 } else { sign | ((e as u16) << 10) | ((m >> 13) as u16) }
+}
+
 pub struct Camera { pub pos: Vec3, pub target: Vec3, pub fov_y_deg: f32 }
 
 pub struct Renderer {
@@ -74,6 +87,13 @@ pub struct Renderer {
     casters: Vec<Caster>,
     fires: Vec<Fire>,
     rng: Rng,
+    grass_pso: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    grass_fill: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+    grass: Vec<Grass>,
+    blade_vb: Buf,
+    blade_ib: Buf,
+    fine_h: Tex,
+    pub grass_on: bool,
     last_time: f32,
     frame_no: u64,
     hdr: Option<Tex>,
@@ -175,6 +195,56 @@ impl Renderer {
             dev.newTextureWithDescriptor(&d).expect("brazier shadows")
         };
         let moon_shadow = target(dev, MTLPixelFormat::Depth32Float, 2048, 2048, MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead, MTLStorageMode::Private);
+        // ---- grass (v11 Phase 9) ----
+        let grass_pso = unsafe {
+            let d = MTLRenderPipelineDescriptor::new();
+            d.setVertexFunction(Some(&func("vs_grass")));
+            d.setFragmentFunction(Some(&func("fs_grass")));
+            d.colorAttachments().objectAtIndexedSubscript(0).setPixelFormat(HDR_FMT);
+            d.setDepthAttachmentPixelFormat(MTLPixelFormat::Depth32Float);
+            dev.newRenderPipelineStateWithDescriptor_error(&d).expect("grass pipeline")
+        };
+        let grass_fill = unsafe { dev.newComputePipelineStateWithFunction_error(&func("grass_fill")) }.expect("grass compute");
+        // tuft: 3 blades x (3 levels of 2 vertices + tip); (side -1..1, height 0..1, blade index)
+        let lv = [(-1.0f32, 0.0f32), (1.0, 0.0), (-1.0, 0.35), (1.0, 0.35), (-0.75, 0.65), (0.75, 0.65), (0.0, 1.0)];
+        let mut bv: Vec<f32> = Vec::new(); let mut bi: Vec<u16> = Vec::new();
+        for k in 0..3u16 {
+            for (sx, hy) in lv { bv.extend_from_slice(&[sx, hy, k as f32]); }
+            let o = k * 7;
+            bi.extend_from_slice(&[o, o + 1, o + 3, o, o + 3, o + 2, o + 2, o + 3, o + 5, o + 2, o + 5, o + 4, o + 4, o + 5, o + 6]);
+        }
+        let blade_vb = buffer(dev, &bv);
+        let blade_ib = buffer(dev, &bi);
+        let grass = [(0.085f32, 16.0f32, 1.0f32, [0.0f32, 0.01, 13.0, 16.0]), (0.22, 36.0, 2.0, [13.0, 16.0, 28.0, 35.0])].iter().map(|&(sp, ext, wm, f)| {
+            let n = (2.0 * ext / sp).round() as i32;
+            let layer = GrassLayer { spacing: sp, n, w_mul: wm, f0: f[0], f1: f[1], f2: f[2], f3: f[3], pad: 0.0 };
+            let tufts = unsafe { dev.newBufferWithLength_options((n * n) as usize * 48, MTLResourceOptions::StorageModePrivate) }.expect("tufts");
+            let args = buffer(dev, &[bi.len() as u32, 0, 0, 0, 0]);
+            Grass { layer, tufts, args }
+        }).collect::<Vec<_>>();
+        // Fine terrain heights (641 x 641, 20.3 cm), as v11's fineHTex: the tufts stand on the rendered relief.
+        let fine_h = {
+            const FN: usize = 641; let step = 130.0 / 640.0;
+            let mut hdata = vec![0u16; FN * FN];
+            for m in scene.meshes.iter().filter(|m| m.kind == Kind::Terrain) {
+                let vs = &scene.vertices[m.base_vertex as usize..];
+                let nv = scene.indices[m.first_index as usize..(m.first_index + m.index_count) as usize].iter().copied().max().unwrap_or(0) as usize + 1;
+                for v in &vs[..nv] {
+                    let p = m.model.transform_point3(Vec3::from(v.p));
+                    let fx = (((p.x + 65.0) / step).round() as i64).clamp(0, FN as i64 - 1) as usize;
+                    let fz = (((p.z + 65.0) / step).round() as i64).clamp(0, FN as i64 - 1) as usize;
+                    hdata[fz * FN + fx] = f32_to_f16(p.y);
+                }
+            }
+            unsafe {
+                let d = MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(MTLPixelFormat::R16Float, FN, FN, false);
+                d.setUsage(MTLTextureUsage::ShaderRead);
+                let t = dev.newTextureWithDescriptor(&d).expect("fine heights");
+                let region = MTLRegion { origin: MTLOrigin { x: 0, y: 0, z: 0 }, size: MTLSize { width: FN, height: FN, depth: 1 } };
+                t.replaceRegion_mipmapLevel_withBytes_bytesPerRow(region, 0, NonNull::new(hdata.as_ptr() as *mut c_void).unwrap(), FN * 2);
+                t
+            }
+        };
         let depth_state = unsafe {
             let d = MTLDepthStencilDescriptor::new();
             d.setDepthCompareFunction(MTLCompareFunction::Greater);     // reverse Z
@@ -250,7 +320,7 @@ impl Renderer {
         let counts = [Kind::Temple, Kind::Loose, Kind::Terrain, Kind::Cliff, Kind::Brazier, Kind::Coals].map(|k| scene.meshes.iter().filter(|m| m.kind == k).count());
         let stats = format!("{{\"meshes\":{},\"vertices\":{},\"triangles\":{},\"temple\":{},\"loose\":{},\"terrain\":{},\"cliffs\":{},\"braziers\":{},\"coals\":{}}}",
             scene.meshes.len(), scene.vertices.len(), scene.indices.len() / 3, counts[0], counts[1], counts[2], counts[3], counts[4], counts[5]);
-        Renderer { device, scene_pso, tone_pso, tone_pso_capture, depth_state, s_rep, s_clamp, vb, ib, draws, textures, shadow_pso, moon_pso, shadow_depth_state, brz_shadow, moon_shadow, moon_dirty: true, brz_dirty: true, casters, fires, rng: Rng(0x9E3779B97F4A7C15), last_time: 0.0, frame_no: 0, hdr: None, depth: None, size: (0, 0), frame, exposure: 1.3, stats }
+        Renderer { device, scene_pso, tone_pso, tone_pso_capture, depth_state, s_rep, s_clamp, vb, ib, draws, textures, shadow_pso, moon_pso, shadow_depth_state, brz_shadow, moon_shadow, moon_dirty: true, brz_dirty: true, casters, fires, rng: Rng(0x9E3779B97F4A7C15), grass_pso, grass_fill, grass, blade_vb, blade_ib, fine_h, grass_on: std::env::var("TEMPLE_NOGRASS").is_err(), last_time: 0.0, frame_no: 0, hdr: None, depth: None, size: (0, 0), frame, exposure: 1.3, stats }
     }
 
     fn ensure_targets(&mut self, w: usize, h: usize) {
@@ -356,6 +426,32 @@ impl Renderer {
         }
     }
 
+    /// Grass placement: reset the indirect counts (the previous frame has completed), then one compute dispatch per layer.
+    fn encode_grass_fill(&self, cb: &ProtocolObject<dyn MTLCommandBuffer>) {
+        unsafe {
+            for g in &self.grass { *(g.args.contents().as_ptr() as *mut u32).add(1) = 0; }
+            let e = cb.computeCommandEncoder().expect("compute encoder");
+            e.setComputePipelineState(&self.grass_fill);
+            e.setBytes_length_atIndex(NonNull::from(&self.frame).cast(), std::mem::size_of::<Frame>(), 0);
+            for (i, t) in [&self.textures[13], &self.fine_h, &self.textures[15], &self.textures[2], &self.textures[5]].iter().enumerate() {
+                e.setTexture_atIndex(Some(*t), i);
+            }
+            for g in &self.grass {
+                e.setBytes_length_atIndex(NonNull::from(&g.layer).cast(), std::mem::size_of::<GrassLayer>(), 1);
+                e.setBuffer_offset_atIndex(Some(&g.tufts), 0, 2);
+                e.setBuffer_offset_atIndex(Some(&g.args), 0, 3);
+                let n = (g.layer.n * g.layer.n) as usize;
+                e.dispatchThreads_threadsPerThreadgroup(MTLSize { width: n, height: 1, depth: 1 }, MTLSize { width: 256, height: 1, depth: 1 });
+            }
+            e.endEncoding();
+        }
+    }
+
+    /// Tufts drawn in the last completed frame, per layer.
+    pub fn grass_counts(&self) -> Vec<u32> {
+        self.grass.iter().map(|g| unsafe { *(g.args.contents().as_ptr() as *const u32).add(1) }).collect()
+    }
+
     /// Encodes the scene and the tone mapping into `out` (the drawable, or a capture texture).
     pub fn encode(&mut self, cb: &ProtocolObject<dyn MTLCommandBuffer>, out: &ProtocolObject<dyn MTLTexture>, cam: &Camera, time: f32, capture: bool) {
         let (w, h) = unsafe { (out.width(), out.height()) };
@@ -370,6 +466,7 @@ impl Renderer {
         self.update_fires(time, dt);
         self.encode_shadows(cb);
         self.frame_no += 1;
+        if self.grass_on { self.encode_grass_fill(cb); }
         let hdr = self.hdr.as_ref().unwrap();
         let depth = self.depth.as_ref().unwrap();
         unsafe {
@@ -406,6 +503,18 @@ impl Renderer {
                 e.setFragmentBytes_length_atIndex(dp, std::mem::size_of::<Draw>(), 2);
                 e.drawIndexedPrimitives_indexCount_indexType_indexBuffer_indexBufferOffset_instanceCount_baseVertex_baseInstance(
                     MTLPrimitiveType::Triangle, *count as usize, MTLIndexType::UInt32, &self.ib, *first as usize * 4, 1, *base as isize, 0);
+            }
+            if self.grass_on {
+                e.setRenderPipelineState(&self.grass_pso);
+                e.setCullMode(MTLCullMode::None);
+                e.setVertexBuffer_offset_atIndex(Some(&self.blade_vb), 0, 0);
+                e.setVertexBytes_length_atIndex(fr, fsz, 2);
+                for g in &self.grass {
+                    e.setVertexBuffer_offset_atIndex(Some(&g.tufts), 0, 1);
+                    e.setVertexBytes_length_atIndex(NonNull::from(&g.layer).cast(), std::mem::size_of::<GrassLayer>(), 3);
+                    e.drawIndexedPrimitives_indexType_indexBuffer_indexBufferOffset_indirectBuffer_indirectBufferOffset(
+                        MTLPrimitiveType::Triangle, MTLIndexType::UInt16, &self.blade_ib, 0, &g.args, 0);
+                }
             }
             e.endEncoding();
 

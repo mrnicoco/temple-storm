@@ -7,7 +7,7 @@ Short, living status of the project. Update it every time a phase starts or clos
 | | |
 |---|---|
 | Latest validated version | `v11-daybreak` (tag), folder `~/blender_bake_demo/temple_storm/v11_daybreak/` |
-| Phase in progress | **12 — Native Metal port** (`phase/12-native-metal`), 12.1-12.3b done (skeleton, scene, materials, lights); next: grass |
+| Phase in progress | **12 — Native Metal port** (`phase/12-native-metal`), 12.1-12.3 done (skeleton, scene, materials, lights, grass); next: 12.4 physics |
 | Next phase | — |
 | Open decisions for the next phase | To be asked at the start of Phase 8 |
 | Public site | https://temple-storm.pages.dev (Cloudflare Pages project `temple-storm`, deployed from `site/` by `.github/workflows/deploy.yml`) |

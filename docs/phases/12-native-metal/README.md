@@ -87,3 +87,15 @@ After 12.3a the native image stayed far darker than v11: most of the light near 
 **Debug views.** `TEMPLE_DEBUG=shadow|bowl|moon` shows one term in grey; `TEMPLE_NOSHADOW=1` skips the brazier shadow lookups (measurement).
 
 **Comparison with v11.** Same light direction, colour and shadows on the stone; the native image is sharper and the brazier light reads as in v11. Still missing: flames and bloom, rain, volumetric fog, sky and hills, grass, SSR on puddles.
+
+## 12.3c Grass
+
+Ported from v11 Phase 9: two layers of tufts of 3 blades (5 triangles each) on world-anchored grids around the camera (near: 0.085 m spacing, 0-16 m; mid: 0.22 m, 13-35 m, wider blades), cross-faded by height; grass only where the ground mask says so, never on stone (rain shelter map), standing on the fine relief (641 × 641 half-float heights built from the terrain vertices at load); 20-50 cm with 4 % tall tufts; storm wind (rest lean, wave trains at 3.2 and 5.5 m/s, flutter, sideways whip); the ground's own grass colour with dry patches; wet look; lit by the braziers, moon and sky without shadows (as v11).
+
+**What Metal changes.** v11 computed every tuft each frame and drew all instances (248,305), hidden ones collapsed to zero height. Here the compute pass also tests each tuft against the view frustum and appends only the kept ones to a compact buffer, with an atomic counter that is the instance count of an indirect draw. Visible tufts per shot (near + mid): rain 6,856 + 10,221; field 17,512 + 4,527; plaza 15,395 + 10,541; wide 0 + 7,718.
+
+**Cost.** With and without grass (GPU ms): rain 6.4 / 6.6, brazier 10.0 / 10.1, wide 10.1 / 10.0, stone 9.5 / 9.1, low 7.6 / 8.8, field 7.4 / 8.6, plaza 6.4 / 6.2, wave 7.1 / 7.2. The grass is about free: where it is dense it hides ground pixels that no longer run the ground shader (Apple GPUs remove hidden opaque fragments before shading). In v11 the grass cost about 2.5 ms.
+
+**Not yet.** Trampling by boulders and fragments (texture written by the physics, 12.4). Comparison shots: the v11 free camera lifts a scripted camera on the low and field shots (y 2.95 and 2.47 instead of 0.7 and 1.2), so those two shots are not the same framing; a v11 page flag to disable the constraint would make the comparison exact.
+
+**Key.** `G` toggles the grass; `TEMPLE_NOGRASS=1` starts without it.
