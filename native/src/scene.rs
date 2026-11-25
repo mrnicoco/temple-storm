@@ -8,7 +8,7 @@ pub struct Vtx { pub p: [f32; 3], pub n: [f32; 3], pub c: [f32; 4], pub uv: [f32
 /// What a mesh is, which decides its material (matches the web viewer's name rules).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(i32)]
-pub enum Kind { Temple = 0, Loose = 1, Terrain = 2, Cliff = 3, Brazier = 4, Coals = 5, Rock = 6 }
+pub enum Kind { Temple = 0, Loose = 1, Terrain = 2, Cliff = 3, Brazier = 4, Coals = 5, Rock = 6, Frag = 7 }
 
 /// `ext`: half size of the piece's own box (xyz) and 1 for drums (cylinders), for the exact edge wear of the granite.
 /// `tint`: the small random colour shift of each stone (v11 aTint), here from a hash of its name.
@@ -33,10 +33,16 @@ pub fn kind_of(name: &str, has_uv: bool) -> Option<Kind> {
 }
 
 pub fn load(path: &str) -> Result<Scene, String> {
+    let mut sc = Scene { vertices: Vec::new(), indices: Vec::new(), meshes: Vec::new() };
+    load_into(&mut sc, path, None)?;
+    Ok(sc)
+}
+
+/// Appends a GLB's meshes; `force` gives them all one kind (the pre-fractured boulders, Phase 12.4b).
+pub fn load_into(sc: &mut Scene, path: &str, force: Option<Kind>) -> Result<(), String> {
     let data = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
     let g = gltf::Gltf::from_slice(&data).map_err(|e| e.to_string())?;
     let blob = g.blob.as_deref().ok_or("GLB without binary chunk")?;
-    let mut sc = Scene { vertices: Vec::new(), indices: Vec::new(), meshes: Vec::new() };
     for node in g.nodes() {
         let Some(mesh) = node.mesh() else { continue };
         let name = node.name().unwrap_or("").to_string();
@@ -45,7 +51,7 @@ pub fn load(path: &str) -> Result<Scene, String> {
             let r = prim.reader(|_| Some(blob));
             let pos: Vec<[f32; 3]> = r.read_positions().ok_or("no positions")?.collect();
             let has_uv = r.read_tex_coords(0).is_some();
-            let Some(kind) = kind_of(&name, has_uv) else { continue };
+            let Some(kind) = force.or_else(|| kind_of(&name, has_uv)) else { continue };
             let nrm: Vec<[f32; 3]> = r.read_normals().map(|n| n.collect()).unwrap_or_else(|| vec![[0.0, 1.0, 0.0]; pos.len()]);
             let col: Vec<[f32; 4]> = r.read_colors(0).map(|c| c.into_rgba_f32().collect()).unwrap_or_else(|| vec![[1.0; 4]; pos.len()]);
             let uv: Vec<[f32; 2]> = r.read_tex_coords(0).map(|t| t.into_f32().collect()).unwrap_or_else(|| vec![[0.0; 2]; pos.len()]);
@@ -66,5 +72,5 @@ pub fn load(path: &str) -> Result<Scene, String> {
                 radius: glam::Vec3::new(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]).length() / 2.0 * model.x_axis.truncate().length().max(model.y_axis.truncate().length()) });
         }
     }
-    Ok(sc)
+    Ok(())
 }

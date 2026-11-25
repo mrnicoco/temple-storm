@@ -71,6 +71,8 @@ fn attach_layer(window: &Window, device: &ProtocolObject<dyn MTLDevice>) -> Reta
         layer.setDevice(Some(device));
         layer.setPixelFormat(render::OUT_FMT);
         layer.setFramebufferOnly(true);
+        // Benchmarks: without vsync the GPU runs at full clock (with vsync it slows down when it has slack, inflating GPU ms).
+        if std::env::var("TEMPLE_NOVSYNC").is_ok() { layer.setDisplaySyncEnabled(false); }
         layer.setContentsScale(window.scale_factor());
         view.setWantsLayer(true);
         view.setLayer(Some(&layer));
@@ -111,8 +113,10 @@ impl App {
             let pms = pt.elapsed().as_secs_f64() * 1000.0;
             self.phys_ms = self.phys_ms * 0.95 + pms * 0.05;
             if self.start.elapsed().as_secs_f64() > 1.0 { self.phys_peak = self.phys_peak.max(pms); }
-            let rocks: Vec<_> = g.physics.boulders.iter().map(|b| (b.template, g.physics.boulder_model(b), b.r)).collect();
+            let mut rocks: Vec<_> = g.physics.boulders.iter().map(|b| (b.template, g.physics.boulder_model(b), b.r, scene::Kind::Rock, true)).collect();
+            rocks.extend(g.physics.frac.iter().map(|f| (f.mesh, g.physics.frac_model(f), f.r, scene::Kind::Frag, !f.frozen && !g.physics.world.bodies[f.body].is_sleeping())));
             g.renderer.set_rocks(&rocks);
+            g.renderer.set_damage(&g.physics.damage);
             if g.physics.trample_dirty { g.renderer.set_trample(&g.physics.trample); g.physics.trample_dirty = false; }
         }
         let take_capture = self.capture.is_some() && self.start.elapsed().as_secs_f64() > self.capture_at;
@@ -169,7 +173,8 @@ impl ApplicationHandler for App {
         let layer = attach_layer(&window, &device);
         let assets = std::env::var("TEMPLE_ASSETS").unwrap_or_else(|_| format!("{}/blender_bake_demo/temple_storm/v12_native_metal", std::env::var("HOME").unwrap()));
         let t0 = Instant::now();
-        let sc = scene::load(&format!("{assets}/storm_ruins_raw.glb")).expect("scene");
+        let mut sc = scene::load(&format!("{assets}/storm_ruins_raw.glb")).expect("scene");
+        scene::load_into(&mut sc, &format!("{assets}/boulders_frac_raw.glb"), Some(scene::Kind::Frag)).expect("fractured boulders");
         let mut renderer = Renderer::new(device, &queue, &sc, &assets);
         let tp = Instant::now();
         let physics = physics::Physics::new(&sc);
@@ -231,6 +236,6 @@ fn main() {
     if !r.is_empty() {
         let fps = r.iter().map(|x| x.0).sum::<f64>() / r.len() as f64;
         let gpu = r.iter().map(|x| x.1).sum::<f64>() / r.len() as f64;
-        println!("{{\"shot\":\"{}\",\"fps\":{:.1},\"gpu_ms\":{:.3},\"frames\":{},\"load_ms\":{:.0},\"tufts\":{:?},\"phys_ms\":{:.2},\"phys_peak_ms\":{:.2},\"boulders\":{}}}", SHOTS[app.shot].0, fps, gpu, app.stats.total_frames, app.load_ms, app.tufts, app.phys_ms, app.phys_peak, app.gpu.as_ref().map(|g| g.physics.boulders.len()).unwrap_or(0));
+        println!("{{\"shot\":\"{}\",\"fps\":{:.1},\"gpu_ms\":{:.3},\"frames\":{},\"load_ms\":{:.0},\"tufts\":{:?},\"phys_ms\":{:.2},\"phys_peak_ms\":{:.2},\"pieces\":{},\"ruptures\":{},\"scars\":{}}}", SHOTS[app.shot].0, fps, gpu, app.stats.total_frames, app.load_ms, app.tufts, app.phys_ms, app.phys_peak, app.gpu.as_ref().map(|g| g.physics.frac.len()).unwrap_or(0), app.gpu.as_ref().map(|g| g.physics.ruptures).unwrap_or(0), app.gpu.as_ref().map(|g| g.physics.damage.len()).unwrap_or(0));
     }
 }

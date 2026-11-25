@@ -32,7 +32,9 @@ struct ShadowPass { float4x4 vp; float4 lightPos; };
 
 struct Draw { float4x4 model; float4 ext; float4 tint; int kind; int pad0; int pad1; int pad2; };
 
-enum { K_TEMPLE = 0, K_LOOSE = 1, K_TERRAIN = 2, K_CLIFF = 3, K_BRONZE = 4, K_COALS = 5, K_ROCK = 6 };
+enum { K_TEMPLE = 0, K_LOOSE = 1, K_TERRAIN = 2, K_CLIFF = 3, K_BRONZE = 4, K_COALS = 5, K_ROCK = 6, K_FRAG = 7 };
+
+struct Damage { int n; int pad0; int pad1; int pad2; float4 pts[96]; };   // scars on the temple (v11 DMG)
 
 // Texture slots (no 16-sampler limit here: every set is bound at once).
 enum { T_GRANITE, T_GRANITE_RH, T_WEATHER, T_LIME, T_LIME_RH, T_GRASS, T_GRASS_RH, T_DIRT, T_DIRT_RH, T_SCREE, T_SCREE_RH,
@@ -217,7 +219,7 @@ static float3 directLight(Surface s, float3 N, float3 V, float3 L, float3 irradi
 }
 
 // ---------------- granite (v11 Phase 2, 7.3, 7.4) ----------------
-static Surface granite(VOut in, constant Frame& F, constant Draw& D, array<texture2d<float>, T_COUNT> T, sampler sr, sampler sc) {
+static Surface granite(VOut in, constant Frame& F, constant Draw& D, constant Damage& G, array<texture2d<float>, T_COUNT> T, sampler sr, sampler sc) {
     float3 P = in.pl, Nl = normalize(in.nl), Nw = normalize(in.nw);
     const float s = 1.0 / 0.45;
     float3 col = triplanar(T[T_GRANITE], sr, P, Nl, s).rgb;
@@ -261,6 +263,18 @@ static Surface granite(VOut in, constant Frame& F, constant Draw& D, array<textu
     o.albedo *= mix(1.0, 0.55, pd);
     o.rough = mix(o.rough, 0.03, pd);
     o.n = normalize(bumpFrom(ripples(in.pw, F.camPos.w, F.lmGain.w) * pd * 0.021, 1.0, in.pw, Nw) + n);
+    // scars (v11 Phase 9): fresh, lighter stone in the core, a darker halo of crushed grit around it
+    float a = 0.0;
+    for (int i = 0; i < G.n; i++) a = max(a, saturate(1.0 - distance(in.pw, G.pts[i].xyz) / G.pts[i].w));
+    float core = 0.0, halo = 0.0, scarH = 0.0;
+    if (a > 0.0) {                                                 // the noise only near a scar (the loop alone is cheap)
+        float dn = noise3(in.pw * 14.0) * 0.22;
+        core = smoothstep(0.42, 0.62, a + dn); halo = smoothstep(0.0, 0.45, a + dn * 0.5) * (1.0 - core);
+        scarH = -core * 0.03 + noise3(in.pw * 40.0) * 0.008 * core;
+    }
+    o.albedo = mix(o.albedo * (1.0 - halo * 0.38), o.albedo * 1.35 + float3(0.035, 0.032, 0.028), core);
+    o.rough = mix(o.rough, 0.75, core);
+    o.n = normalize(o.n + bumpFrom(scarH, 1.0, in.pw, Nw));
     o.emissive = 0.0;
     return o;
 }
@@ -388,20 +402,20 @@ static Surface coals(VOut in, constant Frame& F) {
 }
 
 fragment float4 fs_scene(VOut in [[stage_in]], constant Frame& F [[buffer(1)]], constant Draw& D [[buffer(2)]],
-                         array<texture2d<float>, T_COUNT> T [[texture(0)]],
+                         constant Damage& G [[buffer(3)]], array<texture2d<float>, T_COUNT> T [[texture(0)]],
                          depthcube_array<float> brzShadow [[texture(T_COUNT)]], depth2d<float> moonShadowMap [[texture(T_COUNT + 1)]],
                          sampler sRep [[sampler(0)]], sampler sClamp [[sampler(1)]]) {
     Surface s;
     float3 baked = 0.0;
     float bowl = 1.0;
     if (D.kind == K_TEMPLE) {
-        s = granite(in, F, D, T, sRep, sClamp);
+        s = granite(in, F, D, G, T, sRep, sClamp);
         float2 u = in.uv;
         float3 cool = lmDecode(T[T_LM_MOON].sample(sClamp, u).rgb, F.lmK[0]) * F.lmu.x + lmDecode(T[T_LM_SKY].sample(sClamp, u).rgb, F.lmK[1]) * F.lmu.y;
         float3 warm = lmDecode(T[T_LM_BL].sample(sClamp, u).rgb, F.lmK[2]) * F.lmu.z + lmDecode(T[T_LM_BR].sample(sClamp, u).rgb, F.lmK[3]) * F.lmu.w;
         baked = cool * F.lmGain.x + warm * F.lmGain.y;
     } else if (D.kind == K_LOOSE) {
-        s = granite(in, F, D, T, sRep, sClamp);
+        s = granite(in, F, D, G, T, sRep, sClamp);
         baked = terrainLight(in.pw, F, T[T_LM_COOL], T[T_LM_BRAZ], sClamp) * 0.5;
     } else if (D.kind == K_TERRAIN) {
         s = ground(in, F, T, sRep, sClamp);
@@ -409,8 +423,15 @@ fragment float4 fs_scene(VOut in [[stage_in]], constant Frame& F [[buffer(1)]], 
         bowl = bowlVis(in.pw, F.bowlSrc[0], F.bowlLip[0]) * bowlVis(in.pw, F.bowlSrc[1], F.bowlLip[1]);
     } else if (D.kind == K_COALS) {
         s = coals(in, F);
-    } else if (D.kind == K_ROCK) {
+    } else if (D.kind == K_ROCK || D.kind == K_FRAG) {
         s = limestone(in, F, D, T, sRep, sClamp);
+        if (D.kind == K_FRAG) {                                    // broken faces: fresh, lighter limestone with a crystalline sparkle
+            float3 P = in.pl * D.ext.x;
+            float inner = in.col.y, sparkle = pow(noise3(P * 95.0) * 0.5 + 0.5, 14.0);
+            float3 fresh = triplanar(T[T_LIME], sRep, P, normalize(in.nl), 1.0 / 1.2).rgb * 1.12 + 0.02;
+            s.albedo = mix(s.albedo, fresh * 1.15 + sparkle * 0.5, inner);
+            s.rough = mix(s.rough, 0.62 - sparkle * 0.4, inner);
+        }
         baked = terrainLight(in.pw, F, T[T_LM_COOL], T[T_LM_BRAZ], sClamp) * 0.5;
     } else {
         s = bronze(in, F);

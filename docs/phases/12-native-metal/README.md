@@ -115,3 +115,21 @@ Ported from v11 Phase 9: two layers of tufts of 3 blades (5 triangles each) on w
 **Measurements** (wave shot, 16 s with the first automatic wave): 101 FPS, GPU 7.7 ms; physics 0.21 ms on average, 2.3 ms at worst (v11 Phase 8 wave: 2.61 ms average, 4.82 ms peak in WebAssembly).
 
 **Next (12.4b).** Fracture (pre-broken variants from `boulders_frac_raw.glb`, contact-force events), chips, scars on the stone.
+
+## 12.4b Fracture, chips, scars
+
+**Pre-fractured boulders.** `boulders_frac_raw.glb` is appended to the scene (191 meshes: 5 variants, whole, fragments, sub-fragments); `load_variants` rebuilds the v11 `FRAC` table from the node names, with each piece's offset in the boulder's frame. Boulders are now spawned whole from a random variant (v11 `spawnFracBoulder`).
+
+**Rupture** (v11 rules): contact-force events from Rapier, collected by an `EventHandler` during the step (with the deepest contact point, read from the contact pair at that moment) and processed after it; a whole boulder breaks at 30× its weight, a large fragment once more at 45×; the pieces take the boulder's place, rotation and velocity at their position, thrown away from the contact (kick from the force); beyond 260 moving pieces the oldest resting ones become fixed; all debris stays until `R`.
+
+**Chips and scars** (v11 Phase 9): a contact with the temple above 6× the weight leaves a scar at the exact contact point (rate-limited, fragments only above 10×), merged with a close one; up to 96, oldest replaced. The granite shader reads them from a small constant buffer: lighter fresh stone in the core, a darker halo, relief. Gravel and dust come with the particles (12.5).
+
+**Material.** Broken faces (vertex colour G) in fresh, lighter limestone with a crystalline sparkle, as v11 `fragMat`.
+
+**Shadows of debris.** Pieces at rest (sleeping or fixed) join the static shadow maps, redrawn at most every 30 frames when the resting set changes; only moving pieces are drawn on top of the copies each frame.
+
+**Investigation: a scar loop that cost 5 ms.** The first version computed the scar noise (two gradient-noise evaluations) on every granite pixel; brazier shot 9.3 → 16 ms. The noise now runs only within a scar's reach (the loop over the scar list stays, it is cheap when empty): 11 ms. v11 noted the same loop as one of its main costs (~3 ms).
+
+**Measurement noise.** `TEMPLE_NOVSYNC=1` turns off vsync for benchmarks (with vsync the GPU lowers its clock when it has slack). During this step another application (an Electron app with its GPU process at ~33 % CPU) was running and the numbers moved by up to 30 % between runs; the figures below are indicative only and will be retaken on an idle machine at the end of the phase.
+
+**Measurements** (wave shot, 30 s of automatic waves): 14 ruptures, 121 pieces, 35 scars; physics 0.84 ms average, 3.1 ms worst frame (v11: 2.61 / 4.82 ms).

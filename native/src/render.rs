@@ -52,6 +52,10 @@ struct Caster { draw: usize, center: Vec3, radius: f32 }
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+struct Damage { n: i32, pad: [i32; 3], pts: [Vec4; 96] }
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 struct GrassLayer { spacing: f32, n: i32, w_mul: f32, f0: f32, f1: f32, f2: f32, f3: f32, pad: f32 }
 
 /// One grass layer: tufts placed by a compute pass, drawn with an indirect instance count.
@@ -87,8 +91,11 @@ pub struct Renderer {
     live_dynamic: bool,
     local_centers: Vec<Vec3>,
     radii: Vec<f32>,
-    dyn_rocks: Vec<(Draw, u32, u32, u32, Vec3, f32)>,
+    dyn_rocks: Vec<(Draw, u32, u32, u32, Vec3, f32, bool)>,   // last: awake
+    rest_sig: u64,
+    rest_frame: u64,
     trample: Tex,
+    damage: Damage,
     moon_dirty: bool,
     brz_dirty: bool,
     casters: Vec<Caster>,
@@ -339,7 +346,7 @@ impl Renderer {
         let counts = [Kind::Temple, Kind::Loose, Kind::Terrain, Kind::Cliff, Kind::Brazier, Kind::Coals].map(|k| scene.meshes.iter().filter(|m| m.kind == k).count());
         let stats = format!("{{\"meshes\":{},\"vertices\":{},\"triangles\":{},\"temple\":{},\"loose\":{},\"terrain\":{},\"cliffs\":{},\"braziers\":{},\"coals\":{}}}",
             scene.meshes.len(), scene.vertices.len(), scene.indices.len() / 3, counts[0], counts[1], counts[2], counts[3], counts[4], counts[5]);
-        Renderer { device, scene_pso, tone_pso, tone_pso_capture, depth_state, s_rep, s_clamp, vb, ib, draws, textures, shadow_pso, moon_pso, shadow_depth_state, brz_shadow, moon_shadow, brz_static, moon_static, live_dynamic: false, local_centers: scene.meshes.iter().map(|m| m.local_center).collect(), radii: scene.meshes.iter().map(|m| m.radius).collect(), dyn_rocks: Vec::new(), trample, moon_dirty: true, brz_dirty: true, casters, fires, rng: Rng(0x9E3779B97F4A7C15), grass_pso, grass_fill, grass, blade_vb, blade_ib, fine_h, grass_on: std::env::var("TEMPLE_NOGRASS").is_err(), last_time: 0.0, frame_no: 0, hdr: None, depth: None, size: (0, 0), frame, exposure: 1.3, stats }
+        Renderer { device, scene_pso, tone_pso, tone_pso_capture, depth_state, s_rep, s_clamp, vb, ib, draws, textures, shadow_pso, moon_pso, shadow_depth_state, brz_shadow, moon_shadow, brz_static, moon_static, live_dynamic: false, damage: Damage { n: 0, pad: [0; 3], pts: [Vec4::ZERO; 96] }, local_centers: scene.meshes.iter().map(|m| m.local_center).collect(), radii: scene.meshes.iter().map(|m| m.radius).collect(), dyn_rocks: Vec::new(), rest_sig: 0, rest_frame: 0, trample, moon_dirty: true, brz_dirty: true, casters, fires, rng: Rng(0x9E3779B97F4A7C15), grass_pso, grass_fill, grass, blade_vb, blade_ib, fine_h, grass_on: std::env::var("TEMPLE_NOGRASS").is_err(), last_time: 0.0, frame_no: 0, hdr: None, depth: None, size: (0, 0), frame, exposure: 1.3, stats }
     }
 
     fn ensure_targets(&mut self, w: usize, h: usize) {
@@ -378,10 +385,10 @@ impl Renderer {
     }
 
     fn encode_casters(&self, e: &ProtocolObject<dyn MTLRenderCommandEncoder>, near: Option<(Vec3, f32)>, dynamic: bool) {
-        let list: Vec<(&Draw, u32, u32, u32, Vec3, f32)> = if dynamic {
-            self.dyn_rocks.iter().map(|r| (&r.0, r.1, r.2, r.3, r.4, r.5)).collect()
-        } else {
-            self.casters.iter().map(|c| { let x = &self.draws[c.draw]; (&x.0, x.1, x.2, x.3, c.center, c.radius) }).collect()
+        // Static maps: the temple, frozen pieces and debris at rest; live passes: only the moving pieces.
+        let rocks = self.dyn_rocks.iter().filter(|r| r.6 == dynamic).map(|r| (&r.0, r.1, r.2, r.3, r.4, r.5));
+        let list: Vec<(&Draw, u32, u32, u32, Vec3, f32)> = if dynamic { rocks.collect() } else {
+            self.casters.iter().map(|c| { let x = &self.draws[c.draw]; (&x.0, x.1, x.2, x.3, c.center, c.radius) }).chain(rocks).collect()
         };
         unsafe {
             for (d, first, count, base, center, radius) in list {
@@ -408,7 +415,7 @@ impl Renderer {
             for li in 0..2 { for f in 0..6 { self.cube_pass(cb, &self.brz_static, li, f, false, false); } }
         }
         if self.moon_dirty { self.moon_dirty = false; self.moon_pass(cb, &self.moon_static, false, false); }
-        let dynamic = !self.dyn_rocks.is_empty();
+        let dynamic = self.dyn_rocks.iter().any(|r| r.6) && std::env::var("TEMPLE_NODYNSHADOW").is_err();
         if dynamic || self.live_dynamic || statics {
             unsafe {
                 let blit = cb.blitCommandEncoder().unwrap();
@@ -419,7 +426,7 @@ impl Renderer {
             if dynamic {
                 for li in 0..2 {
                     let lp = self.frame.brz_shadow[li].truncate();
-                    if !self.dyn_rocks.iter().any(|r| r.4.distance(lp) - r.5 < SHADOW_FAR) { continue; }
+                    if !self.dyn_rocks.iter().any(|r| r.6 && r.4.distance(lp) - r.5 < SHADOW_FAR) { continue; }
                     for f in 0..6 { self.cube_pass(cb, &self.brz_shadow, li, f, true, true); }
                 }
                 self.moon_pass(cb, &self.moon_shadow, true, true);
@@ -477,12 +484,23 @@ impl Renderer {
         if let Some(c) = self.casters.iter_mut().find(|c| c.draw == mesh) { c.center = model.transform_point3(self.local_centers[mesh]); }
         self.brz_dirty = true; self.moon_dirty = true;
     }
-    pub fn set_rocks(&mut self, rocks: &[(usize, Mat4, f32)]) {
-        self.dyn_rocks = rocks.iter().map(|&(mesh, model, r)| {
+    /// Boulders and debris this frame: (mesh, model with its scale, scale r, kind).
+    pub fn set_rocks(&mut self, rocks: &[(usize, Mat4, f32, Kind, bool)]) {
+        self.dyn_rocks = rocks.iter().map(|&(mesh, model, r, kind, awake)| {
             let (_, first, count, base) = self.draws[mesh];
-            let d = Draw { model, ext: Vec4::new(r, 0.0, 0.0, 0.0), tint: Vec4::ONE, kind: Kind::Rock as i32, pad: [0; 3] };
-            (d, first, count, base, model.transform_point3(self.local_centers[mesh]), self.radii[mesh] * r)
+            let d = Draw { model, ext: Vec4::new(r, 0.0, 0.0, 0.0), tint: Vec4::ONE, kind: kind as i32, pad: [0; 3] };
+            (d, first, count, base, model.transform_point3(self.local_centers[mesh]), self.radii[mesh] * r, awake)
         }).collect();
+        // Pieces coming to rest join the static maps (redrawn at most every 30 frames when the resting set changed).
+        let mut sig: u64 = 1469598103934665603;
+        for r in self.dyn_rocks.iter().filter(|r| !r.6) {
+            for v in [r.4.x, r.4.y, r.4.z] { sig = (sig ^ ((v * 100.0) as i64 as u64)).wrapping_mul(1099511628211); }
+        }
+        if sig != self.rest_sig && self.frame_no >= self.rest_frame + 30 && std::env::var("TEMPLE_NODYNSHADOW").is_err() { self.rest_sig = sig; self.rest_frame = self.frame_no; self.brz_dirty = true; self.moon_dirty = true; }
+    }
+    pub fn set_damage(&mut self, pts: &[[f32; 4]]) {
+        self.damage.n = pts.len().min(96) as i32;
+        for (i, p) in pts.iter().take(96).enumerate() { self.damage.pts[i] = Vec4::from(*p); }
     }
     pub fn set_trample(&self, data: &[u8]) {
         unsafe {
@@ -557,13 +575,14 @@ impl Renderer {
             let fsz = std::mem::size_of::<Frame>();
             e.setVertexBytes_length_atIndex(fr, fsz, 1);
             e.setFragmentBytes_length_atIndex(fr, fsz, 1);
+            e.setFragmentBytes_length_atIndex(NonNull::from(&self.damage).cast(), std::mem::size_of::<Damage>(), 3);
             for (i, t) in self.textures.iter().enumerate() { e.setFragmentTexture_atIndex(Some(t), i); }
             e.setFragmentTexture_atIndex(Some(&self.brz_shadow), self.textures.len());
             e.setFragmentTexture_atIndex(Some(&self.moon_shadow), self.textures.len() + 1);
             e.setFragmentSamplerState_atIndex(Some(&self.s_rep), 0);
             e.setFragmentSamplerState_atIndex(Some(&self.s_clamp), 1);
-            let rocks = self.dyn_rocks.iter().map(|r| (&r.0, &r.1, &r.2, &r.3));
-            for (d, first, count, base) in self.draws.iter().map(|x| (&x.0, &x.1, &x.2, &x.3)).filter(|x| x.0.kind != Kind::Rock as i32).chain(rocks) {
+            let rocks = self.dyn_rocks.iter().map(|r| (&r.0, &r.1, &r.2, &r.3));   // all, awake or at rest
+            for (d, first, count, base) in self.draws.iter().map(|x| (&x.0, &x.1, &x.2, &x.3)).filter(|x| x.0.kind != Kind::Rock as i32 && x.0.kind != Kind::Frag as i32).chain(rocks) {
                 let dp = NonNull::from(d).cast::<c_void>();
                 e.setVertexBytes_length_atIndex(dp, std::mem::size_of::<Draw>(), 2);
                 e.setFragmentBytes_length_atIndex(dp, std::mem::size_of::<Draw>(), 2);
