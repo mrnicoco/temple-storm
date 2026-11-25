@@ -6,9 +6,9 @@ Short, living status of the project. Update it every time a phase starts or clos
 
 | | |
 |---|---|
-| Latest validated version | `v07-atmosphere` (tag), folder `~/blender_bake_demo/temple_storm/v07_atmosphere/` |
+| Latest validated version | `v08-fracture` (tag), folder `~/blender_bake_demo/temple_storm/v08_fracture/` |
 | Phase in progress | None |
-| Next phase | Phase 8 (see docs/PLAN.md); carries the impact freezes and slowdown |
+| Next phase | Phase 9 (see docs/PLAN.md) |
 | Open decisions for the next phase | To be asked at the start of Phase 8 |
 | Public site | https://temple-storm.pages.dev (Cloudflare Pages project `temple-storm`, deployed from `site/` by `.github/workflows/deploy.yml`) |
 
@@ -24,6 +24,7 @@ Short, living status of the project. Update it every time a phase starts or clos
 | `v05-living-lights` | `temple_storm/v05_living_lights/` (published from `page/`) | `/v05-living-lights/` | `docs/phases/05-living-lights/README.md` |
 | `v06-lightning` | `temple_storm/v06_lightning/` (published from `page/`) | `/v06-lightning/` | `docs/phases/06-lightning/README.md` |
 | `v07-atmosphere` | `temple_storm/v07_atmosphere/` (published from `page/`) | `/v07-atmosphere/` | `docs/phases/07-atmosphere/README.md` |
+| `v08-fracture` | `temple_storm/v08_fracture/` (published from `page/`) | `/v08-fracture/` | `docs/phases/08-fracture/README.md` |
 
 ## Decisions taken
 
@@ -52,6 +53,7 @@ Short, living status of the project. Update it every time a phase starts or clos
 | 2026-11-25 | 6 | Temple struck about every 20 s; burns kept until Reset (at most 20); automatic slow motion on `T` strikes. |
 | 2026-11-25 | 7 | **Ray-marched volumetric light** (shafts between columns, 2-4 ms accepted), **fixed resolution** (no dynamic scaling), **screen-space reflections** on puddles. Work in steps 7.1 (fog, rain) to 7.5, each reviewed. |
 | 2026-11-25 | 7 | Volumetric light rebuilt on a **froxel grid** (Wronski/Hillaire) after the fog-boundary review; dosage scat 0.6, rain mist 0.08. **SSR kept** for puddles despite ~7.5 ms (MRT cost), user's choice over a planar or analytic fallback. |
+| 2026-11-25 | 8 | Broken faces in **fresh, lighter, crystalline granite**; **large fragments break once more**; **all debris stays until Reset** (sleeping bodies, oldest frozen out of the simulation beyond a cap). |
 
 ## Working setup
 
@@ -89,3 +91,4 @@ In addition to `docs/PLAN.md` section 4.5:
 - Poly Haven scans (unused, CC0) in `~/blender_bake_demo/temple_storm/assets/polyhaven/`, outside the repository.
 - See also `docs/PLAN.md` section 1 and the limitations in each phase record.
 - Phase 7 leaves ~50-58 FPS on fixed shots (SSR) and 33 FPS with freezes during impacts: to address in Phase 8.
+- Phase 8: physics peak 4.8 ms in a three-boulder wave (budget 5); fracture dense zone fixed in the boulder's frame.

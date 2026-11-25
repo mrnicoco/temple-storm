@@ -75,7 +75,7 @@ body.free #hint{opacity:1}
     <button class="b" id="bStrike">Lightning<kbd>L</kbd></button>
     <button class="b" id="bReset">Reset ruins<kbd>R</kbd></button>
     <button class="b" id="bTemple" style="grid-column:1/-1">Strike the temple<kbd>T</kbd></button>
-    <button class="b" id="bStone">Atmosphere (v07)<kbd>C</kbd></button>
+    <button class="b" id="bStone">Fracture (v08)<kbd>C</kbd></button>
     <button class="b" id="bDensity">Dense particles<kbd>D</kbd></button>
     <button class="b" id="bPerf">Stats<kbd>P</kbd></button>
     <button class="b" id="bReplay" style="grid-column:1/-1">Replay flythrough</button>
@@ -107,11 +107,12 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { mergeVertices, mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { DecalGeometry } from 'three/addons/geometries/DecalGeometry.js';
+import { ConvexHull } from 'three/addons/math/ConvexHull.js';
 import * as RAPIER_NS from 'rapier';
 const RAPIER = RAPIER_NS.default ?? RAPIER_NS;
 const PARAMS = new URLSearchParams(location.search);
 const DEMO = PARAMS.has('demo');
-const DEMO_MODE = PARAMS.get('demo') || 'rain';            // ?demo (stone close-up) or ?demo=impact
+const DEMO_MODE = PARAMS.get('demo') || 'fracture';            // ?demo (stone close-up) or ?demo=impact
 
 // Where the scene and textures live when they are not embedded: '../build/' in development; a version folder's
 // build (tools/build_version.py) sets it to 'assets/' (from v04, each file under the 25 MiB per-file limit).
@@ -750,6 +751,7 @@ try {
   // The scene geometry is Draco-compressed at export (21 MB -> 5 MB); decoder from the same CDN as three.js.
   const draco = new DRACOLoader().setDecoderPath('https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/libs/draco/gltf/');
   const gltf = await new GLTFLoader().setDRACOLoader(draco).parseAsync(glbBuffer, '');
+  const fracGltf = await new GLTFLoader().setDRACOLoader(draco).parseAsync(await (await fetch(ASSET_BASE + 'boulders_frac.glb')).arrayBuffer(), '');   // Phase 8
   gltf.scene.updateMatrixWorld(true);
   const meshes = []; gltf.scene.traverse(o => { if (o.isMesh) meshes.push(o); });
   let terrain = null; const pieces = [], boulderTemplates = [], cliffMeshes = [];
@@ -1266,9 +1268,10 @@ try {
     const cd = RAPIER.ColliderDesc.heightfield(T_N - 1, T_N - 1, hs, { x: T_SIZE, y: 1, z: T_SIZE }).setFriction(0.9).setRestitution(0.05);
     terrainCollider = world.createCollider(cd);
   }
-  function removeBody(b) { world.removeRigidBody(b.body); scene.remove(b.mesh); b.mesh.geometry.dispose(); }
+  function removeBody(b) { world.removeRigidBody(b.body); scene.remove(b.mesh); if (!b.frac) b.mesh.geometry.dispose(); }
   function buildWorld() {
-    for (const b of boulders.concat(chunks)) { scene.remove(b.mesh); b.mesh.geometry.dispose(); }
+    for (const b of boulders.concat(chunks)) { scene.remove(b.mesh); if (!b.frac) b.mesh.geometry.dispose(); }
+    if (typeof fracDebris !== 'undefined') { for (const d of fracDebris) scene.remove(d.mesh); fracDebris.length = 0; fracColMap.clear(); }
     boulders.length = 0; chunks.length = 0;
     if (world) world.free();
     terrainCollider = null;
@@ -1328,6 +1331,7 @@ try {
     const o = []; for (let i = 0; i < n; i += step) o.push(a[i * 3], a[i * 3 + 1], a[i * 3 + 2]); return new Float32Array(o);
   };
   function spawnRock(x, y, z, r, vel, small = false) {
+    if (fracOn && !small && FRAC_KEYS.length) return spawnFracBoulder(x, y, z, r, vel);   // Phase 8
     const geo = rockGeo(r, small), mesh = new THREE.Mesh(geo, (typeof graniteOn === 'undefined' || graniteOn) ? (small ? chunkMat : rockMat) : oldRockMat); mesh.castShadow = mesh.receiveShadow = true; scene.add(mesh);
     const d = RAPIER.RigidBodyDesc.dynamic().setTranslation(x, y, z).setLinvel(vel.x, vel.y, vel.z)
       .setAngvel({ x: rand(-2, 2), y: rand(-1, 1), z: rand(-2, 2) }).setCcdEnabled(true).setAngularDamping(0.02).setLinearDamping(0.0);
@@ -1347,6 +1351,110 @@ try {
       const d = Math.hypot(tx - x, tz - z), sp = rand(9, 12.5);
       spawnRock(x, heightAt(x, z) + r + 0.6 + i * 0.3, z, r, { x: (tx - x) / d * sp, y: 0, z: (tz - z) / d * sp });
     }
+  }
+
+  // ---------------- pre-fractured boulders (Phase 8) ----------------
+  // boulders_frac.glb (scene/fracture.py): per variant the whole boulder and its Voronoi fragments (origin at their centre
+  // of volume, node position = offset in the boulder's frame), large fragments with sub-fragments (second rupture).
+  // Rupture from Rapier contact-force events: fragments take the boulder's place, orientation and velocity at their position.
+  let fracOn = true, slowMo = false, fracDemoT = 1.5, fracDemoFlash = false;
+  const FRAC_K1 = 30, FRAC_K2 = 45, FRAC_LIVE = 260;
+  const hullVerts = g => { const ch = new ConvexHull().setFromObject(new THREE.Mesh(g)), pts = [];
+    for (const v of ch.vertices) pts.push(v.point.x, v.point.y, v.point.z); return new Float32Array(pts); };
+  const FRAC = {};
+  fracGltf.scene.updateMatrixWorld(true);
+  fracGltf.scene.traverse(o => {
+    if (!o.isMesh) return;
+    const m = o.name.match(/^Boulder_([A-Z])_(whole|frag_(\d\d)(?:_sub_(\d\d))?)/); if (!m) return;
+    const V = FRAC[m[1]] ??= { whole: null, frags: [] };
+    const g = o.geometry; if (!g.attributes.normal) g.computeVertexNormals();
+    const e = { geo: g, off: o.getWorldPosition(new THREE.Vector3()), hull: hullVerts(g) };
+    if (m[2] === 'whole') V.whole = e;
+    else if (m[4] === undefined) { const f = V.frags[+m[3]] ??= { subs: [] }; Object.assign(f, e); }
+    else { const f = V.frags[+m[3]] ??= { subs: [] }; f.subs[+m[4]] = e; }
+  });
+  const FRAC_KEYS = Object.keys(FRAC).filter(k => FRAC[k].whole);
+  // Material: the boulders' stone outside; broken faces (FracMask.G) in fresh, lighter stone with a crystalline sparkle.
+  const fragMat = limestoneMaterial();
+  {
+    const inner = vertexColor().y, sparkle = mx_noise_float(positionLocal.mul(95.0)).mul(0.5).add(0.5).pow(14.0);
+    fragMat.colorNode = mix(fragMat.colorNode, chunkMat.colorNode.mul(1.15).add(sparkle.mul(0.5)), inner);
+    fragMat.roughnessNode = mix(fragMat.roughnessNode, float(0.62).sub(sparkle.mul(0.4)), inner);
+  }
+  const fracColMap = new Map(), fracDebris = [], pendingRupture = []; let fracLast = null;
+  const evq = new RAPIER.EventQueue(true);
+  function fracCollider(o, hull, r, k) {
+    const pts = new Float32Array(hull.length); for (let i = 0; i < hull.length; i++) pts[i] = hull[i] * r;
+    const cd = (RAPIER.ColliderDesc.convexHull(pts) || RAPIER.ColliderDesc.ball(r * 0.4)).setDensity(2.7).setFriction(0.9).setRestitution(0.15);
+    if (k) cd.setActiveEvents(RAPIER.ActiveEvents.CONTACT_FORCE_EVENTS).setContactForceEventThreshold(1e12);
+    const col = world.createCollider(cd, o.body); o.col = col; fracColMap.set(col.handle, o);
+    if (k) col.setContactForceEventThreshold(o.body.mass() * 9.81 * k);
+  }
+  function fracMesh(geo, r, pos, q) {
+    const mesh = new THREE.Mesh(geo, fragMat); mesh.scale.setScalar(r); mesh.position.copy(pos); mesh.quaternion.copy(q);
+    mesh.castShadow = mesh.receiveShadow = true; scene.add(mesh); return mesh;
+  }
+  function removeFrac(o) { if (o.col) fracColMap.delete(o.col.handle); world.removeRigidBody(o.body); scene.remove(o.mesh); }
+  function spawnFracBoulder(x, y, z, r, vel) {
+    const V = FRAC[FRAC_KEYS[Math.random() * FRAC_KEYS.length | 0]];
+    const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(rand(-0.3, 0.3), rand(0, 6.283), rand(-0.3, 0.3)));
+    const body = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(x, y, z).setRotation(q).setLinvel(vel.x, vel.y, vel.z)
+      .setAngvel({ x: rand(-2, 2), y: rand(-1, 1), z: rand(-2, 2) }).setCcdEnabled(true).setAngularDamping(0.02));
+    const b = { mesh: fracMesh(V.whole.geo, r, new THREE.Vector3(x, y, z), q), body, r, V, frac: true, small: false, level: 0, age: 0,
+                prevV: new THREE.Vector3(vel.x, vel.y, vel.z), lastImpact: -1, born: simTime, broken: false };
+    fracCollider(b, V.whole.hull, r, FRAC_K1);
+    boulders.push(b); while (boulders.length > 14) { const o = boulders.shift(); o.frac ? removeFrac(o) : removeBody(o); }
+    return b;
+  }
+  const _fq = new THREE.Quaternion(), _fw = new THREE.Vector3(), _fv = new THREE.Vector3(), _fp = new THREE.Vector3();
+  function rupture(o, force) {
+    if (o.broken) return; o.broken = true;
+    const t = o.body.translation(), rq = o.body.rotation(), lv = o.body.linvel(), av = o.body.angvel(), mass = o.body.mass();
+    _fp.set(t.x, t.y, t.z); _fq.set(rq.x, rq.y, rq.z, rq.w); _fw.set(av.x, av.y, av.z); _fv.set(lv.x, lv.y, lv.z);
+    const dir = o.prevV.lengthSq() > 0.04 ? o.prevV.clone().normalize() : new THREE.Vector3(0, -1, 0);
+    const hit = _fp.clone().addScaledVector(dir, o.r * 0.8);                     // the side that ran into the obstacle
+    const parts = o.level === 0 ? o.V.frags : o.subs, base = o.level === 0 ? new THREE.Vector3() : o.offU;
+    const kick = clamp(force / (mass * 9.81) / 25, 0.6, 3.5);
+    const li = boulders.indexOf(o); if (li >= 0) boulders.splice(li, 1);
+    const di = fracDebris.indexOf(o); if (di >= 0) fracDebris.splice(di, 1);
+    removeFrac(o);
+    for (const f of parts) {
+      if (!f || !f.geo) continue;
+      const off = f.off.clone().sub(base).multiplyScalar(o.r).applyQuaternion(_fq);
+      const pos = _fp.clone().add(off);
+      const vel = _fv.clone().add(_fw.clone().cross(off)).addScaledVector(pos.clone().sub(hit).normalize(), kick * rand(0.6, 1.2));
+      const body = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(pos.x, pos.y, pos.z).setRotation(_fq)
+        .setLinvel(vel.x, vel.y, vel.z).setAngvel(_fw).setCcdEnabled(vel.length() > 8).setLinearDamping(0.05).setAngularDamping(0.15));
+      const d = { mesh: fracMesh(f.geo, o.r, pos, _fq), body, r: o.r * 0.4, V: o.V, frac: true, small: true, level: o.level + 1,
+                  offU: f.off, subs: f.subs, prevV: vel.clone(), lastImpact: simTime, born: simTime, broken: false, frozen: false };
+      fracCollider(d, f.hull, o.r, o.level === 0 && f.subs && f.subs.length ? FRAC_K2 : 0);
+      fracDebris.push(d);
+    }
+    fracLast = { x: hit.x, y: hit.y, z: hit.z, t: simTime, level: o.level, n: parts.length };
+    dustBurst(hit.x, hit.y, hit.z, o.r * (o.level === 0 ? 2.2 : 1.1), true);
+    for (let i = 0, n = o.level === 0 ? 60 : 20; i < n; i++) {                       // gravel: fresh chips thrown from the impact
+      const gv = _v.set(rand(-1, 1), rand(0.1, 1.2), rand(-1, 1)).normalize().multiplyScalar(rand(2, 7)).addScaledVector(_fv, 0.4), k = rand(0.85, 1.1);
+      gravel.emit(hit.x, hit.y, hit.z, gv.x, gv.y, gv.z, rand(1.2, 2.6), rand(0.025, 0.07), rand(0.02, 0.05), 0.48 * k, 0.45 * k, 0.41 * k, 1);
+    }
+    shake(o.level === 0 ? 0.9 : 0.35, t);
+    sfx.impact(o.level === 0 ? 1.3 : 0.7, camera.position.distanceTo(_v.set(t.x, t.y, t.z)));
+    // debris stays until Reset: beyond the cap, the oldest resting pieces become fixed (still solid, out of the solver)
+    let live = 0; for (const d of fracDebris) if (!d.frozen) live++;
+    for (const d of fracDebris) { if (live <= FRAC_LIVE) break; if (!d.frozen && d.body.isSleeping()) { d.body.setBodyType(RAPIER.RigidBodyType.Fixed, false); d.frozen = true; live--; } }
+  }
+  function drainFracEvents() {
+    evq.drainContactForceEvents(ev => {
+      const o = fracColMap.get(ev.collider1()) || fracColMap.get(ev.collider2());
+      if (o && fracOn && !o.broken && (o.level === 0 || simTime - o.born > 0.08)) pendingRupture.push([o, ev.totalForceMagnitude()]);
+    });
+    while (pendingRupture.length) { const [o, f] = pendingRupture.shift(); rupture(o, f); }
+  }
+  function syncFracDebris() { for (const d of fracDebris) if (!d.frozen && !d.body.isSleeping()) { syncMesh(d); d.mesh.scale.setScalar(d.mesh.scale.x); } }
+  function setFracture(on) {
+    fracOn = on;
+    $('bStone').textContent = ''; $('bStone').append(on ? 'Fracture (v08)' : 'Fracture (v07)', Object.assign(document.createElement('kbd'), { textContent: 'C' }));
+    cmpEl.textContent = on ? 'After: pre-fractured boulders (v08)' : 'Before: random chunks (v07)'; cmpEl.classList.add('show');
+    clearTimeout(cmpTimer); cmpTimer = setTimeout(() => cmpEl.classList.remove('show'), 1800);
   }
 
   // ---------------- deformation & effects ----------------
@@ -1431,7 +1539,7 @@ try {
     const toSmash = [];
     for (const list of [boulders, chunks]) for (const b of list) {
       const v = b.body.linvel(); const dv = Math.hypot(v.x - b.prevV.x, v.y - b.prevV.y, v.z - b.prevV.z);
-      if (dv > (b.small ? 7 : 4.5) && simTime - b.lastImpact > 0.18) { b.lastImpact = simTime; if (onImpact(b, dv)) toSmash.push(b); }
+      if (dv > (b.small ? 7 : 4.5) && simTime - b.lastImpact > 0.18) { b.lastImpact = simTime; if (onImpact(b, dv) && !b.frac) toSmash.push(b); }
       b.prevV.set(v.x, v.y, v.z);
     }
     for (const p of pieces) {
@@ -1818,13 +1926,13 @@ try {
     cmpEl.textContent = on ? 'After: fog and rain (v07)' : 'Before: fog and rain (v06)'; cmpEl.classList.add('show');
     clearTimeout(cmpTimer); cmpTimer = setTimeout(() => cmpEl.classList.remove('show'), 1800);
   }
-  $('bStone').onclick = () => setAtmosphere(!atmosphere);
+  $('bStone').onclick = () => setFracture(!fracOn);
   $('bPerf').onclick = togglePerf;
   $('sound').onclick = () => { const on = sfx.toggle(); $('sound').textContent = on ? 'Sound on' : 'Sound off'; $('sound').classList.toggle('on', on); };
   addEventListener('keydown', e => {
     if (e.target.tagName === 'INPUT') return;
     const k = e.key.toLowerCase();
-    if (k === 'b') { if (DEMO && (DEMO_MODE === 'colonnade' || DEMO_MODE === 'brazier')) toggleBraziers(); else release(); } else if (k === 'l') triggerStrike(); else if (k === 'r') reset(); else if (k === 't') strikeTemple(true); else if (k === 'c') setAtmosphere(!atmosphere); else if (k === 'j') setRealLightning(!realLightning); else if (k === 'f') setLivingFire(!livingFire); else if (k === 'k') setLightmaps(!lmOn); else if (k === 'd') setDensity(DENS > 1 ? 1 : 10); else if (k === 'p') togglePerf();
+    if (k === 'b') { if (DEMO && (DEMO_MODE === 'colonnade' || DEMO_MODE === 'brazier')) toggleBraziers(); else release(); } else if (k === 'l') triggerStrike(); else if (k === 'r') reset(); else if (k === 't') strikeTemple(true); else if (k === 'c') setFracture(!fracOn); else if (k === 'h') setAtmosphere(!atmosphere); else if (k === 'o') slowMo = !slowMo; else if (k === 'j') setRealLightning(!realLightning); else if (k === 'f') setLivingFire(!livingFire); else if (k === 'k') setLightmaps(!lmOn); else if (k === 'd') setDensity(DENS > 1 ? 1 : 10); else if (k === 'p') togglePerf();
     else if (k === 'escape' && introT >= 0) endIntro();
   });
   const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
@@ -1872,7 +1980,9 @@ try {
     pipeline.render();
     setGranite(false); setGround(false); await renderer.compileAsync(scene, camera); pipeline.render(); setGranite(true); setGround(true);
     staticMatLM.lightsNode = groundMatLM.lightsNode = lightsOf([moon, strikeLight, ...braziers.map(b => b.light)]);   // no flat hemisphere on baked surfaces
+    const warmFrac = fracMesh(FRAC[FRAC_KEYS[0]].whole.geo, 0.3, camera.position.clone().add(camera.getWorldDirection(new THREE.Vector3()).multiplyScalar(4)), new THREE.Quaternion());   // Phase 8: no compile at the first rupture
     setLightmaps(true); await renderer.compileAsync(scene, camera); pipeline.render();
+    scene.remove(warmFrac);
     cmpEl.classList.remove('show');
     scene.remove(warmRock, warmChunk, warmBolt, warmRibbon, warmScorch); warmRock.geometry.dispose(); warmChunk.geometry.dispose(); warmBolt.geometry.dispose(); warmRibbon.geometry.dispose(); warmScorch.geometry.dispose(); }
 
@@ -1886,6 +1996,7 @@ try {
     else if (DEMO_MODE === 'colonnade') DRIFT = { p: [1.35, 2.0, 1.2], t: [0.6, 1.2, 12], d: [0.5, 0.05, 0.3] };   // colonnade (Phase 4)
     else if (DEMO_MODE === 'brazier') DRIFT = { p: [8.5, 2.6, 13.5], t: [2.8, 0.8, 5.0], d: [0.12, 0.02, 0.08] };   // brazier, nearly fixed (Phase 5)
     else if (DEMO_MODE === 'strike') DRIFT = { p: [13, 0.8, 17], t: [3.0, 10.0, 0.5], d: [0.1, 0.02, 0.06] };   // strike: low angle on the struck column (Phase 6)
+    else if (DEMO_MODE === 'fracture') DRIFT = { p: [14, 2.8, -10], t: [0, 2.0, -7], d: [0.08, 0.02, 0.06] };   // fracture: the terrace wall from the side (Phase 8)
     else DRIFT = { p: [3.6, 2.1, 1.4], t: [4.8, 1.5, 14], d: [0.12, 0.03, 0.08] };          // rain: backlit brazier through the colonnade (Phase 7)
     if (DRIFT) { camera.position.set(...DRIFT.p); controls.target.set(...DRIFT.t); demoDrift = true; }
     controls.update();
@@ -1896,7 +2007,7 @@ try {
   renderer.setAnimationLoop(() => {
     const frameStart = performance.now();
     const rawDt = clock.delta();
-    if (slowT > 0) { slowT -= rawDt; timeScale = slowT > 0.5 ? 0.25 : 1 - 0.75 * slowT / 0.5; } else timeScale = 1;   // T: slow motion
+    if (slowT > 0) { slowT -= rawDt; timeScale = slowT > 0.5 ? 0.25 : 1 - 0.75 * slowT / 0.5; } else timeScale = slowMo ? 0.2 : 1;   // T: slow motion; O: persistent
     const dt = Math.min(rawDt, 0.05) * timeScale;
     const time = clock.elapsed;
     perf.worstFrame = Math.max(perf.worstFrame, rawDt * 1000);
@@ -1904,10 +2015,11 @@ try {
     // physics
     const physStart = performance.now();
     acc += dt; let steps = 0;
-    while (acc >= 1 / 60 && steps < 3) { world.step(); simTime += 1 / 60; acc -= 1 / 60; steps++; checkImpacts(); }
+    while (acc >= 1 / 60 && steps < 3) { world.step(evq); simTime += 1 / 60; acc -= 1 / 60; steps++; checkImpacts(); drainFracEvents(); }
     if (steps === 3) acc = 0;
     if (colliderDirty) { colliderTimer -= dt; if (colliderTimer <= 0) { makeTerrainCollider(); colliderDirty = false; colliderTimer = 0.05; } }
     for (const p of pieces) if (p.kind !== 'static' && !p.body.isSleeping()) syncMesh(p);
+    syncFracDebris();
     perf.phys += performance.now() - physStart;
     for (const list of [boulders, chunks]) {
       for (let i = list.length - 1; i >= 0; i--) {
@@ -1986,6 +2098,14 @@ try {
     mistTimer -= dt; if (mistTimer <= 0) { spawnMist(); mistTimer = 0.9; }
     const light = 1 + flash * 1.4;
     HFOG.color.value.copy(scene.fog.color).multiplyScalar(HFOG.dim); RAINL.level.value = rainLevel;
+    if (DEMO && DEMO_MODE === 'fracture') {                                           // Phase 8 demo: a boulder at the terrace wall every 8 s
+      fracDemoT -= rawDt;
+      if (fracDemoT <= 0) { fracDemoT = 8; fracDemoFlash = false; const b = spawnRock(rand(-0.8, 0.8), 3.5, -22, rand(1.3, 1.7), { x: 0, y: 0, z: 16 }); if (b) b.demoAt = simTime; }
+      for (const b of boulders.slice()) if (b.frac && !b.broken && b.demoAt !== undefined && simTime - b.demoAt > 6) { boulders.splice(boulders.indexOf(b), 1); removeFrac(b); }
+      const near = boulders.some(b => { if (!b.frac || b.broken) return false; const t = b.body.translation(), v = b.body.linvel(); return t.z > -12 && v.z > 4; });
+      if (near && !fracDemoFlash) { fracDemoFlash = true; triggerStrike(); }               // lightning lights the impact in the night
+      slowMo = near || (fracLast && simTime - fracLast.t < 0.6);
+    }
     WET.value = atmosphere ? Math.min(1, rainLevel / 0.6) : 0;                       // wet with the rain; dry in the v06 comparison
     if (atmosphere && DRIPS.length && Math.random() < dt * 40 * WET.value) for (let n = 1 + (Math.random() * 2 | 0); n > 0; n--) {   // ~40 drips/s
       const q = DRIPS[Math.random() * DRIPS.length | 0];
@@ -2018,7 +2138,7 @@ try {
     }
   });
   window.__storm = { ok: true, pieces: pieces.length, get boulders() { return boulders.length; }, get chunks() { return chunks.length; },
-    get disturbed() { return pieces.filter(p => p.kind !== 'static' && p.mesh.position.distanceTo(p.p0) > 0.6).length; }, skip: () => endIntro(), strikeTemple: () => strikeTemple(), sfx, renderer, setDensity, setGranite, setGround, setLightmaps, setLivingFire, FIRE, braziers, LIGHT, embers, setRealLightning, strikeTemple, scorches, setAtmosphere, HFOG, RAINL, VF, get strike() { return strike; }, BU, get lmCool() { return LM_COOL.value; }, set lmCool(v) { LM_COOL.value = v; }, get lmWarm() { return LM_WARM.value; }, set lmWarm(v) { LM_WARM.value = v; }, toggleBraziers: () => toggleBraziers(), get demoDrift() { return demoDrift; }, set demoDrift(v) { demoDrift = v; }, get perf() { return window.__perf; }, introAt: t => { introT = t; }, release, camera, controls, dustBurst, flash: () => flash,
+    get disturbed() { return pieces.filter(p => p.kind !== 'static' && p.mesh.position.distanceTo(p.p0) > 0.6).length; }, skip: () => endIntro(), strikeTemple: () => strikeTemple(), sfx, renderer, setDensity, setGranite, setGround, setLightmaps, setLivingFire, FIRE, braziers, LIGHT, embers, setRealLightning, strikeTemple, scorches, setAtmosphere, HFOG, RAINL, VF, setFracture, fracDebris, boulders, FRAC, spawnRock, get fracLast() { return fracLast; }, get slowMo() { return slowMo; }, set slowMo(v) { slowMo = v; }, get strike() { return strike; }, BU, get lmCool() { return LM_COOL.value; }, set lmCool(v) { LM_COOL.value = v; }, get lmWarm() { return LM_WARM.value; }, set lmWarm(v) { LM_WARM.value = v; }, toggleBraziers: () => toggleBraziers(), get demoDrift() { return demoDrift; }, set demoDrift(v) { demoDrift = v; }, get perf() { return window.__perf; }, introAt: t => { introT = t; }, release, camera, controls, dustBurst, flash: () => flash,
     get bpos() { return boulders.map(b => b.mesh.position.toArray().map(v => +v.toFixed(1))).concat(['sim', +simTime.toFixed(1), 'chunks', chunks.length]); },
     get disturbedNames() { return pieces.filter(p => p.kind !== 'static' && p.mesh.position.distanceTo(p.p0) > 0.6).map(p => p.mesh.name + ':' + p.mesh.position.distanceTo(p.p0).toFixed(1)); } };
 } catch (err) {
