@@ -7,8 +7,8 @@ Short, living status of the project. Update it every time a phase starts or clos
 | | |
 |---|---|
 | Latest validated version | `v06-lightning` (tag), folder `~/blender_bake_demo/temple_storm/v06_lightning/` |
-| Phase in progress | None |
-| Next phase | Phase 7 (see docs/PLAN.md) |
+| Phase in progress | Phase 7 — Atmosphere and rain (`v07-atmosphere`), branch `phase/07-atmosphere` |
+| Next phase | Phase 7 — Atmosphere and rain (`v07-atmosphere`) |
 | Open decisions for the next phase | To be asked at the start of Phase 7 |
 | Public site | https://temple-storm.pages.dev (Cloudflare Pages project `temple-storm`, deployed from `site/` by `.github/workflows/deploy.yml`) |
 
