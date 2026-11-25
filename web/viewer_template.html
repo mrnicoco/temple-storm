@@ -491,7 +491,7 @@ try {
   const stoneMat = graniteMaterial();
   const staticMat = graniteMaterial({ tint: [0.9, 0.9, 0.88] });
   // ---------------- limestone boulders (Phase 2): their own Blender-baked set, rounded water-worn shapes ----------------
-  function limestoneMaterial({ fresh = false } = {}) {
+  function limestoneMaterial({ fresh = false, streaks = false } = {}) {
     const m = new THREE.MeshStandardNodeMaterial({ flatShading: fresh });
     const s = float(1 / 1.2);
     const col = triplanarTextures(texture(limeTex), null, null, s).xyz;
@@ -504,6 +504,12 @@ try {
       base = base.mul(mix(vec3(0.78, 0.76, 0.72), vec3(1.0, 0.98, 0.94), wtr.x));  // darker weathered rind, patchy
       base = mix(base, vec3(0.5, 0.5, 0.38), smoothstep(0.72, 0.8, wtr.y).mul(0.55));   // pale lichen
       base = mix(base, vec3(0.12, 0.11, 0.1), smoothstep(0.9, 0.96, wtr.z).mul(0.5));    // dark lichen dots
+      if (streaks) {                                                                   // cliff faces: runoff streaks, freshly broken patches
+        const q = positionLocal;
+        const runoff = smoothstep(0.3, 0.8, mx_noise_float(vec3(q.x.mul(2.5), q.y.mul(0.12), q.z.mul(2.5))).mul(0.5).add(0.5));
+        base = base.mul(oneMinus(runoff.mul(0.45)));
+        base = mix(base, base.mul(1.25), smoothstep(0.72, 0.85, mx_noise_float(q.mul(0.35)).mul(0.5).add(0.5)));
+      }
     }
     if (!fresh) base = base.mul(vertexColor().x);                                   // baked AO with carved pits, grooves, cracks
     m.colorNode = base;
@@ -516,7 +522,7 @@ try {
     }
     return m;
   }
-  const rockMat = limestoneMaterial(), chunkMat = limestoneMaterial({ fresh: true });
+  const rockMat = limestoneMaterial(), chunkMat = limestoneMaterial({ fresh: true }), cliffMat = limestoneMaterial({ streaks: true });
 
   // ---------------- ground (Phase 3): four Blender-baked sets blended by masks computed from the terrain ----------------
   const GROUND_SETS = ['grass', 'dirt', 'scree', 'rock'];
@@ -594,7 +600,7 @@ try {
     if (!g.attributes.normal) g.computeVertexNormals();
     if (!g.attributes.color) { const c = new Float32Array(g.attributes.position.count * 3).fill(1); g.setAttribute('color', new THREE.BufferAttribute(c, 3)); }
     m.castShadow = true; m.receiveShadow = true;
-    if (m.name.startsWith('Cliff_')) { m.material = rockMat; cliffMeshes.push(m); continue; }   // limestone cliffs (Phase 3): static, trimesh colliders
+    if (m.name.startsWith('Cliff_')) { m.material = cliffMat; cliffMeshes.push(m); continue; }   // limestone cliffs (Phase 3): static, trimesh colliders
     if (m.name.startsWith('Terrain')) { terrain = m; continue; }
     const kind = m.name.startsWith('Drum') ? 'drum' : m.name.startsWith('Block') ? 'block' : 'static';
     g.computeBoundingBox(); boxUV(g, 0.42);

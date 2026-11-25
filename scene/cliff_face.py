@@ -31,12 +31,7 @@ def _segments(min_step=1.5):
 
 
 def _face(name, x0, x1, rnd, seed):
-    beds, z = [], -5.0
-    while z < 50.0:
-        beds.append((z, rnd.uniform(0.2, 1.4), rnd.uniform(0.0, 100.0))); z += rnd.uniform(0.6, 2.0)
-    bounds = [b[0] for b in beds] + [z]
-    dip = rnd.uniform(-0.03, 0.03)
-    joints = [(rnd.uniform(x0, x1), rnd.uniform(-0.25, 0.25)) for _ in range(max(1, int((x1 - x0) / 3.0)))]
+    """Fractured face: the surface is the highest of many tilted rock planes (sharp facets), plus bed steps."""
     cols = []
     nx = int((x1 - x0) / RES) + 1
     for i in range(nx):
@@ -46,31 +41,51 @@ def _face(name, x0, x1, rnd, seed):
         n = Vector((dye, -1.0, 0.0)).normalized()
         zb = layout.height(x, ye - 3.0) - 1.0
         zt = layout.height(x, ye + 0.8) + 0.15
-        cols.append((x, ye, n, zb, zt))
-    nz = int(max(c[4] - c[3] for c in cols) / RES) + 2
+        zfoot = layout.height(x, ye - 1.0)                         # talus surface just in front of the face
+        cols.append((x, ye, n, zb, zt, zfoot))
+    zmin, zmax = min(c[3] for c in cols), max(c[4] for c in cols)
+    # facet seeds on a jittered grid, hashed by cell for neighbour lookup
+    SX, SZ = 2.8, 1.8
+    seeds = {}
+    for ci in range(int((x1 - x0) / SX) + 2):
+        for cj in range(int((zmax - zmin) / SZ) + 2):
+            xi = x0 + (ci + rnd.uniform(0.1, 0.9)) * SX; zi = zmin + (cj + rnd.uniform(0.1, 0.9)) * SZ
+            seeds[(ci, cj)] = (xi, zi, rnd.uniform(0.3, 1.6), rnd.uniform(-0.3, 0.3), rnd.uniform(-0.4, 0.2), rnd.uniform(0.35, 1.1), rnd.uniform(0.3, 0.9))
+    beds, z = [], zmin
+    while z < zmax + 2:
+        beds.append((z, rnd.uniform(0.0, 0.45))); z += rnd.uniform(1.5, 4.0)
+    bz = [b[0] for b in beds]
+    joints = [(rnd.uniform(x0, x1), rnd.uniform(-0.2, 0.2)) for _ in range(max(1, int((x1 - x0) / 4.0)))]
+    nz = int((zmax - zmin) / RES) + 2
     V, C = [], []
-    for x, ye, n, zb, zt in cols:
+    for x, ye, n, zb, zt, zfoot in cols:
+        ci = int((x - x0) / SX)
         for k in range(nz):
             z = zb + (zt - zb) * k / (nz - 1)
-            zz = z + dip * x + noise.noise(Vector((x * 0.15, z * 0.15, seed))) * 0.4
-            L = min(len(beds) - 1, max(0, bisect.bisect_right(bounds, zz) - 1))
-            b0, bp, ph = beds[L]; th = bounds[L + 1] - b0
-            frac = (zz - b0) / th
-            P = bp * (0.5 + (noise.noise(Vector((x * 0.07 + ph, L * 1.7, 0.0))) * 0.5 + 0.5)) * (0.6 + 0.4 * (1 - abs(2 * frac - 1) ** 3))
-            gap = min(frac, 1 - frac) * th; groove = math.exp(-(gap / 0.12) ** 2); P -= 0.25 * groove
-            P *= 0.5 + (noise.fractal(Vector((x * 0.05, 0.0, seed)), 1.0, 2.0, 3) * 0.5 + 0.5)     # buttresses / recesses
-            ch = abs(noise.noise(Vector((x * 0.12, 5.0, seed))))
-            chim = 1.0 - _sstep(0.0, 0.08, ch); P *= 1.0 - 0.85 * chim                              # chimneys
+            cj = int((z - zmin) / SZ)
+            P = -1e9
+            for di in (-2, -1, 0, 1, 2):
+                for dj in (-2, -1, 0, 1, 2):
+                    s = seeds.get((ci + di, cj + dj))
+                    if not s: continue
+                    xi, zi, h, tx, tz, sx, sz = s
+                    P = max(P, h + tx * (x - xi) + tz * (z - zi) - sx * abs(x - xi) - sz * abs(z - zi))   # highest plane wins
+            P = max(0.0, P)
+            zz = z + 0.15 * x * 0.02
+            L = max(0, bisect.bisect_right(bz, zz) - 1); P += beds[L][1]                                   # bed steps,
+            if L + 1 < len(beds): P += (beds[L + 1][1] - beds[L][1]) * (1.0 - _sstep(0.0, 0.2, bz[L + 1] - zz))   # eased over 20 cm
+            P *= 0.45 + 1.1 * (noise.fractal(Vector((x * 0.05, 0.0, seed)), 1.0, 2.0, 3) * 0.5 + 0.5)    # buttresses / recesses
+            ch = abs(noise.noise(Vector((x * 0.12, 5.0, seed)))); chim = 1.0 - _sstep(0.04, 0.07, ch)
+            P *= 1.0 - 0.8 * chim                                                                          # chimneys (hard-edged)
             jcut = 0.0
             for jx, sl in joints:
-                dist = abs(x - jx - sl * (z - zb))
-                if dist < 0.15: jcut = max(jcut, 1 - dist / 0.15)
-            P -= 0.4 * jcut
-            P += (noise.fractal(Vector((x * 0.8, z * 0.8, seed)), 1.0, 2.0, 3) * 0.5 + 0.5) * 0.25 + (noise.noise(Vector((x * 5.0, z * 5.0, seed))) * 0.5 + 0.5) * 0.05
-            P *= (1.0 - _sstep(zt - 0.8, zt, z)) * _sstep(x0, x0 + 2.5, x) * (1.0 - _sstep(x1 - 2.5, x1, x))
-            P = max(0.0, P)
+                jcut = max(jcut, 1.0 - _sstep(0.08, 0.16, abs(x - jx - sl * (z - zb))))
+            P = max(0.0, P - 0.35 * jcut)
+            P += (noise.noise(Vector((x * 4.0, z * 4.0, seed))) * 0.5 + 0.5) * 0.05                        # fine grain only
+            P *= (1.0 - _sstep(zt - 0.8, zt, z)) * _sstep(zfoot - 0.3, zfoot + 1.5, z)                    # flush at the top, sinks into the talus
+            P *= _sstep(x0, x0 + 2.5, x) * (1.0 - _sstep(x1 - 2.5, x1, x))
             V.append(tuple(Vector((x, ye - 0.1, z)) + n * P))
-            C.append(min(1.0, 0.6 * groove + jcut + 0.8 * chim))
+            C.append(min(1.0, jcut + 0.8 * chim))
     F = []
     for i in range(nx - 1):
         for k in range(nz - 1):
