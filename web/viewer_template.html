@@ -1492,8 +1492,23 @@ try {
       p.prevV = new THREE.Vector3(); p.lastDust = 0;
     }
     for (let i = 0; i < 150; i++) world.step();               // let the ruins settle
-    for (const p of pieces) if (p.kind !== 'static') { p.body.sleep(); p.prevV.set(0, 0, 0); syncMesh(p);
-      if (templeFrozen) p.body.setBodyType(RAPIER.RigidBodyType.Fixed, false); }                   // Phase 9/10: frozen where they settled
+    // Phase 10 review: the physics terrain (81 cm grid) smooths the visible terrain's hollows (20 cm grid), so a settled piece
+    // can rest up to ~20 cm above the visible ground. Frozen pieces are lowered onto the fine terrain under their vertices.
+    const fineH = (x, z) => {
+      const gx = clamp((x + T_HALF) / T_FSTEP, 0, T_FN - 1.001), gz = clamp((z + T_HALF) / T_FSTEP, 0, T_FN - 1.001);
+      const ix = Math.floor(gx), iz = Math.floor(gz), fx = gx - ix, fz = gz - iz, h = (i, j) => { const k = fineIdx[j * T_FN + i]; return k >= 0 ? tpos.getY(k) : heightAt(x, z); };
+      return lerp(lerp(h(ix, iz), h(ix + 1, iz), fx), lerp(h(ix, iz + 1), h(ix + 1, iz + 1), fx), fz);
+    };
+    const _gv = new THREE.Vector3();
+    for (const p of pieces) if (p.kind !== 'static') {
+      p.body.sleep(); p.prevV.set(0, 0, 0); syncMesh(p);
+      if (!templeFrozen) continue;
+      p.body.setBodyType(RAPIER.RigidBodyType.Fixed, false);                                     // Phase 9/10: frozen where they settled
+      p.mesh.updateMatrixWorld(true);
+      const pos = p.mesh.geometry.attributes.position; let gap = Infinity;
+      for (let v = 0; v < pos.count; v++) { _gv.fromBufferAttribute(pos, v).applyMatrix4(p.mesh.matrixWorld); gap = Math.min(gap, _gv.y - fineH(_gv.x, _gv.z)); }
+      if (gap > 0.01 && gap < 0.6) { const q = p.body.translation(); p.body.setTranslation({ x: q.x, y: q.y - gap + 0.005, z: q.z }, false); syncMesh(p); }
+    }
   }
   function syncMesh(o) { const t = o.body.translation(), r = o.body.rotation(); o.mesh.position.set(t.x, t.y, t.z); o.mesh.quaternion.set(r.x, r.y, r.z, r.w); }
 
