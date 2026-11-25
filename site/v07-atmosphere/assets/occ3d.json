@@ -1,0 +1,14 @@
+{
+ "dims": [
+  100,
+  30,
+  100
+ ],
+ "voxel": 0.4,
+ "origin": [
+  -20.0,
+  -1.0,
+  -20.0
+ ],
+ "layout": "rows: slice y (top first), each slice NZ rows of NX columns; file row 0 = slice 0, z index 0"
+}
