@@ -376,6 +376,24 @@ Each phase lists: goal, work in Blender, work in the viewer, demo shot, before/a
 
 ---
 
+### Phase 10 — Showcase and exploration (`v10-showcase`)
+
+**Goal.** A visit that shows everything, and a world without visible edges.
+
+**Viewer and scene work.**
+1. **Cinematic intro** rewritten: under 45 s, a sequence of shots that shows the features of every phase (fire, lightning, rain and splashes, volumetric light, wet stone and puddles, grass in the wind, a boulder that shatters, scars), keeps the viewer entertained (pace, variety of scale and height), and never clips: every camera position and segment checked against the terrain and the temple; lighting planned shot by shot (fires, timed lightning).
+2. **Column drums**: remove the thin gaps between stacked drums (sky visible between them at low angle).
+3. **Menu**: the upper-right panel is minimized by default and opens from an icon.
+4. **Endless ground**: extend the land beyond the 130 m terrain so its edge is never seen, while keeping a sense of distant land (relief fading into the storm).
+5. **Free roaming**: WASD moves the camera on the horizontal plane, Up and Down arrows change its height; the camera is kept inside the map and above the ground.
+
+**Before/after.** `C` switches the new intro, ground and drums back to v09.
+
+**Acceptance.** No clipping anywhere in the intro; total under 45 s; no light gap between drums; no visible world edge from any reachable viewpoint; WASD and arrows move smoothly and stop at the limits.
+
+**Deliverables.** Viewer changes, drum fix in the scene and GLB if needed, phase record.
+
+
 ## 6. Cross-phase dependencies and open decisions
 
 **Dependencies.**

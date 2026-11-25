@@ -1,0 +1,17 @@
+{
+ "cols": 8,
+ "rows": 8,
+ "frames": 64,
+ "fps": 24,
+ "frame_px": [
+  192,
+  288
+ ],
+ "size_m": [
+  1.6,
+  2.4
+ ],
+ "base_m": 0.0,
+ "channels": "R flame, G heat; gamma 0.6",
+ "emitter_z": 0.16
+}

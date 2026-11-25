@@ -6,8 +6,8 @@ Short, living status of the project. Update it every time a phase starts or clos
 
 | | |
 |---|---|
-| Latest validated version | `v09-impacts-grass` (tag), folder `~/blender_bake_demo/temple_storm/v09_impacts_grass/` |
-| Phase in progress | None: the nine-phase plan is complete |
+| Latest validated version | `v10-showcase` (tag), folder `~/blender_bake_demo/temple_storm/v10_showcase/` |
+| Phase in progress | None |
 | Next phase | None planned (see known limitations for follow-ups) |
 | Open decisions for the next phase | To be asked at the start of Phase 8 |
 | Public site | https://temple-storm.pages.dev (Cloudflare Pages project `temple-storm`, deployed from `site/` by `.github/workflows/deploy.yml`) |
@@ -26,6 +26,7 @@ Short, living status of the project. Update it every time a phase starts or clos
 | `v07-atmosphere` | `temple_storm/v07_atmosphere/` (published from `page/`) | `/v07-atmosphere/` | `docs/phases/07-atmosphere/README.md` |
 | `v08-fracture` | `temple_storm/v08_fracture/` (published from `page/`) | `/v08-fracture/` | `docs/phases/08-fracture/README.md` |
 | `v09-impacts-grass` | `temple_storm/v09_impacts_grass/` (published from `page/`) | `/v09-impacts-grass/` | `docs/phases/09-impacts-grass/README.md` |
+| `v10-showcase` | `temple_storm/v10_showcase/` (published from `page/`) | `/v10-showcase/` | `docs/phases/10-showcase/README.md` |
 
 ## Decisions taken
 
@@ -56,6 +57,7 @@ Short, living status of the project. Update it every time a phase starts or clos
 | 2026-11-25 | 7 | Volumetric light rebuilt on a **froxel grid** (Wronski/Hillaire) after the fog-boundary review; dosage scat 0.6, rain mist 0.08. **SSR kept** for puddles despite ~7.5 ms (MRT cost), user's choice over a planar or analytic fallback. |
 | 2026-11-25 | 8 | Broken faces in **fresh, lighter, crystalline granite**; **large fragments break once more**; **all debris stays until Reset** (sleeping bodies, oldest frozen out of the simulation beyond a cap). |
 | 2026-11-25 | 9 | Grass **20-50 cm with occasional tall tufts**; **temple frozen** (boulders chip and bounce, nothing topples); **no optimisation pass first** (grass directly). |
+| 2026-11-25 | 10 | Intro as **one continuous flight** (<45 s, no clipping); beyond the map **near hills and far mountains**; free camera (WASD, arrows) **stops against the temple's stones**, kept in the map and above the ground. |
 
 ## Working setup
 

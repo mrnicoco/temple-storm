@@ -31,6 +31,12 @@ body.cine #sound{bottom:calc(11vh + 16px)}
 #cmp.show{opacity:1}
 #ui{position:fixed;top:16px;right:16px;width:252px;padding:16px;background:var(--panel);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border:1px solid var(--line);border-radius:14px;z-index:2;opacity:0;pointer-events:none;transition:opacity 1.2s}
 body.free #ui{opacity:1;pointer-events:auto}
+body.free #ui.collapsed{opacity:0;pointer-events:none;transform:translateY(-6px)}
+#ui{transition:opacity .35s,transform .35s}
+#menuBtn{position:fixed;top:16px;right:16px;z-index:3;width:38px;height:38px;border-radius:10px;border:1px solid var(--line);background:var(--panel);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);color:inherit;font-size:18px;line-height:1;cursor:pointer;opacity:0;pointer-events:none;transition:opacity 1.2s}
+body.free #menuBtn{opacity:.85;pointer-events:auto}
+#menuBtn:hover{opacity:1}
+body.free #ui:not(.collapsed){top:62px}
 #ui h2{margin:0 0 2px;font:500 18px/1.2 "Cormorant Garamond",Georgia,serif;letter-spacing:.08em}
 .sub{color:var(--muted);font-size:11.5px}
 .label{font-size:10.5px;letter-spacing:.13em;text-transform:uppercase;color:var(--muted);margin:15px 0 8px}
@@ -66,7 +72,8 @@ body.free #hint{opacity:1}
 <div id="title"><h1>Temple of the Storm</h1><p>Blender-baked ruins · real-time physics</p></div>
 <button id="skip">Skip intro ›</button>
 <button id="sound">Sound off</button>
-<div id="ui">
+<button id="menuBtn" aria-label="Menu" title="Menu (M)">&#9776;</button>
+<div id="ui" class="collapsed">
   <h2>Temple of the Storm</h2>
   <div class="sub"><span id="stat">—</span></div>
   <div class="label">Action</div>
@@ -75,8 +82,8 @@ body.free #hint{opacity:1}
     <button class="b" id="bStrike">Lightning<kbd>L</kbd></button>
     <button class="b" id="bReset">Reset ruins<kbd>R</kbd></button>
     <button class="b" id="bTemple" style="grid-column:1/-1">Strike the temple<kbd>T</kbd></button>
-    <button class="b" id="bStone">Grass and scars (v09)<kbd>C</kbd></button>
-    <button class="b" id="bDensity">Dense particles<kbd>D</kbd></button>
+    <button class="b" id="bStone">Endless land (v10)<kbd>C</kbd></button>
+    <button class="b" id="bDensity">Dense particles<kbd>N</kbd></button>
     <button class="b" id="bPerf">Stats<kbd>P</kbd></button>
     <button class="b" id="bReplay" style="grid-column:1/-1">Replay flythrough</button>
   </div>
@@ -356,6 +363,7 @@ const sfx = (() => {
 
 // ---------------- terrain height grid ----------------
 let grid = new Float32Array(T_N * T_N), vgi = null;
+const smoothstepJS = (a, b, x) => { const u = Math.min(1, Math.max(0, (x - a) / (b - a))); return u * u * (3 - 2 * u); };
 function heightAt(x, z) {
   const gx = clamp((x + T_HALF) / T_STEP, 0, T_N - 1.001), gz = clamp((z + T_HALF) / T_STEP, 0, T_N - 1.001);
   const ix = Math.floor(gx), iz = Math.floor(gz), fx = gx - ix, fz = gz - iz, k = iz * T_N + ix;
@@ -484,9 +492,23 @@ try {
     }
   };
 
-  const camera = new THREE.PerspectiveCamera(38, innerWidth / innerHeight, 0.1, 700);
+  const camera = new THREE.PerspectiveCamera(38, innerWidth / innerHeight, 0.1, 2000);   // far: the endless land (Phase 10)
   const controls = new OrbitControls(camera, renderer.domElement);
-  controls.enableDamping = true; controls.dampingFactor = 0.06;
+  controls.enableDamping = true;
+  // Phase 10 review: dragging turns the view around the camera (look around) instead of orbiting; wheel still zooms.
+  controls.enableRotate = false;
+  {
+    let lookDrag = null; const _ld = new THREE.Vector3(), _ls = new THREE.Spherical();
+    renderer.domElement.addEventListener('pointerdown', e => { if (e.button === 0) lookDrag = { x: e.clientX, y: e.clientY }; });
+    addEventListener('pointerup', () => { lookDrag = null; });
+    addEventListener('pointermove', e => {
+      if (!lookDrag || document.body.classList.contains('cine')) return;
+      const dx = e.clientX - lookDrag.x, dy = e.clientY - lookDrag.y; lookDrag = { x: e.clientX, y: e.clientY };
+      _ld.copy(controls.target).sub(camera.position); _ls.setFromVector3(_ld);
+      _ls.theta -= dx * 0.0035; _ls.phi = clamp(_ls.phi + dy * 0.0035, 0.09, Math.PI - 0.09);
+      controls.target.copy(camera.position).add(_ld.setFromSpherical(_ls));
+    });
+  } controls.dampingFactor = 0.06;
   controls.minDistance = 4; controls.maxDistance = 75; controls.maxPolarAngle = 1.48;
   controls.enabled = false;
 
@@ -1284,7 +1306,7 @@ try {
   const VF = { invProj: uniform(new THREE.Matrix4()), camWorld: uniform(new THREE.Matrix4()), camPos: uniform(new THREE.Vector3()),
     brz: [0, 1].map(() => uniform(new THREE.Vector4(0, -100, 0, 0))), brzCol: uniform(new THREE.Color('#ff8a3c')),
     flashDir: uniform(new THREE.Vector3(0, 1, 0)), flash: uniform(0), amb: uniform(new THREE.Color()), jitter: uniform(0.5),
-    scat: uniform(+(PARAMS.get('vscat') ?? 0.6)), mist: uniform(+(PARAMS.get('vmist') ?? 0.08)) };   // marked (user's choice)
+    edge: uniform(0.035), scat: uniform(+(PARAMS.get('vscat') ?? 0.6)), mist: uniform(+(PARAMS.get('vmist') ?? 0.08)) };   // marked (user's choice)
   const mkVol = () => { const s = new THREE.Storage3DTexture(FX, FY, FZ); s.type = THREE.HalfFloatType; s.format = THREE.RGBAFormat; return s; };
   const scatT = [mkVol(), mkVol()], integTex = mkVol(); let vfPing = 0, vfFrame = 0;
   const sliceDepth = s => float(FNEAR).mul(pow(float(FFAR / FNEAR), s.div(FZ)));
@@ -1310,7 +1332,7 @@ try {
       .add(VF.mist.mul(mistR).mul(P.y.negate().div(3.0).exp().min(1.0)))
       // World edge: the terrain stops at 65 m; a dense ring (42-62 m, thinning with height) veils the far ground and the low
       // sky through the same volume, so they reach the same colour at the horizon (no line where the world ends).
-      .add(smoothstep(42.0, 62.0, P.x.abs().max(P.z.abs())).mul(0.12).mul(P.y.negate().div(35.0).exp().min(1.0)));
+      .add(smoothstep(42.0, 62.0, P.x.abs().max(P.z.abs())).mul(VF.edge).mul(P.y.negate().div(35.0).exp().min(1.0)));   // lighter since the land goes on (Phase 10)
     const V = normalize(P.sub(VF.camPos));
     let L = VF.amb.mul(1.0);                                                    // ambient: thick fog tends to the night mist colour
     for (const b of VF.brz) {
@@ -1368,6 +1390,47 @@ try {
   let braziersOn = true, shadowTurn = 0;
   runVolFog();                                                                   // first fill, before the warm-up renders
   scene.fogNode = volFogNode;
+
+  // ---------------- endless land (Phase 10) ----------------
+  // A mesh around the 130 m terrain out to ~1.5 km: its inner edge follows the terrain's heights along the boundary (every
+  // physics-grid step), then near hills, then ridged mountains from ~400 m. Gentle slopes take the distant grass colour, steep
+  // or high ones rock; beyond the 80 m froxel grid it fades into the low sky colour (silhouettes in the storm).
+  const landMesh = (() => {
+    const hs = (x, z) => { const s = Math.sin(x * 127.1 + z * 311.7) * 43758.5453; return s - Math.floor(s); };
+    const vn = (x, z) => { const xi = Math.floor(x), zi = Math.floor(z), fx = x - xi, fz = z - zi, ux = fx * fx * (3 - 2 * fx), uz = fz * fz * (3 - 2 * fz);
+      return lerp(lerp(hs(xi, zi), hs(xi + 1, zi), ux), lerp(hs(xi, zi + 1), hs(xi + 1, zi + 1), ux), uz); };
+    const fbm = (x, z, o) => { let a = 0, w = 0.5, f = 1; for (let i = 0; i < o; i++) { a += w * vn(x * f, z * f); w *= 0.5; f *= 2.03; } return a; };
+    const ridge = (x, z) => { let a = 0, w = 0.5, f = 1; for (let i = 0; i < 5; i++) { a += w * (1 - Math.abs(vn(x * f, z * f) * 2 - 1)); w *= 0.5; f *= 2.1; } return a; };
+    const outer = []; for (let s = 1.0, d = T_HALF; d < 1500; s *= 1.09) { d += s; outer.push(d); }
+    const inner = []; for (let i = 0; i < T_N; i++) inner.push(-T_HALF + i * T_STEP);
+    const xs = [...outer.slice().reverse().map(v => -v), ...inner, ...outer], n = xs.length;
+    const pos = new Float32Array(n * n * 3), idx = [];
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+      const x = xs[i], z = xs[j], m = Math.max(Math.abs(x), Math.abs(z)), d = Math.max(0, m - T_HALF);
+      const hEdge = heightAt(clamp(x, -T_HALF, T_HALF), clamp(z, -T_HALF, T_HALF));
+      let h = d <= 0.001 ? hEdge - 0.02 : lerp(hEdge, 3.0, smoothstepJS(0, 120, d))
+        + (fbm(x * 0.012, z * 0.012, 4) - 0.35) * 28 * smoothstepJS(10, 160, d)
+        + Math.pow(Math.max(0, ridge(x * 0.0022 + 3.1, z * 0.0022 - 1.7) - 0.45), 1.5) * 620 * smoothstepJS(350, 900, d);
+      pos.set([x, h, z], (j * n + i) * 3);
+    }
+    for (let j = 0; j < n - 1; j++) for (let i = 0; i < n - 1; i++) {
+      const cx = (xs[i] + xs[i + 1]) / 2, cz = (xs[j] + xs[j + 1]) / 2;
+      if (Math.abs(cx) < T_HALF && Math.abs(cz) < T_HALF) continue;                 // the hole: the real terrain is there
+      const a = j * n + i, b = a + 1, c = a + n, e = c + 1; idx.push(a, c, b, b, c, e);
+    }
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setIndex(idx); g.computeVertexNormals();
+    const m = new THREE.MeshStandardNodeMaterial({ fog: false });
+    const P = positionWorld, slope = oneMinus(normalWorld.y), macro = mx_noise_float(vec3(P.x.mul(0.01), 0.0, P.z.mul(0.01))).mul(0.5).add(0.5);
+    const grassC = vec3(0.238, 0.228, 0.152).mul(mix(float(0.7), float(1.05), macro)), rockC = vec3(0.16, 0.155, 0.15);
+    m.colorNode = mix(grassC, rockC, smoothstep(0.25, 0.55, slope).max(smoothstep(60.0, 160.0, P.y))).mul(mix(float(1.0), float(0.75), WET));
+    m.roughnessNode = float(0.95); m.metalnessNode = float(0.0);
+    m.outputNode = Fn(() => {
+      const I = froxelAt(positionView), e = oneMinus(positionView.length().sub(80.0).max(0.0).mul(-0.0022).exp());
+      return vec4(mix(output.rgb.mul(I.w).add(I.xyz), cvec('#1c2430').mul(I.w).add(I.xyz), e), output.a);
+    })();
+    const mesh = new THREE.Mesh(g, m); mesh.frustumCulled = false; mesh.castShadow = mesh.receiveShadow = false; scene.add(mesh);
+    return mesh;
+  })();
   // ---------------- living fire (Phase 5): one signal per brazier drives its light (intensity, colour, position), flames,
   // embers, coals, bloom and baked glow. Lively character (user's choice): breathing + variations + crackle + random flares.
   let livingFire = true;
@@ -1405,6 +1468,10 @@ try {
     terrainCollider = world.createCollider(cd);
   }
   function removeBody(b) { world.removeRigidBody(b.body); scene.remove(b.mesh); if (!b.frac) b.mesh.geometry.dispose(); }
+  const contactShadows = [];
+  const contactMat = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+  contactMat.colorNode = vec3(0.0);
+  contactMat.opacityNode = smoothstep(1.0, 0.3, uv().mul(2.0).sub(1.0).length()).mul(0.7);
   function buildWorld() {
     for (const b of boulders.concat(chunks)) { scene.remove(b.mesh); if (!b.frac) b.mesh.geometry.dispose(); }
     if (typeof fracDebris !== 'undefined') { for (const d of fracDebris) scene.remove(d.mesh); fracDebris.length = 0; fracColMap.clear(); }
@@ -1419,7 +1486,7 @@ try {
     const s = new THREE.Vector3(), c = new THREE.Vector3();
     for (const p of pieces) {
       p.mesh.position.copy(p.p0); p.mesh.quaternion.copy(p.q0);
-      const d = (p.kind === 'static' || templeFrozen) ? RAPIER.RigidBodyDesc.fixed() : RAPIER.RigidBodyDesc.dynamic().setLinearDamping(0.04).setAngularDamping(0.3);   // Phase 9: temple frozen
+      const d = p.kind === 'static' ? RAPIER.RigidBodyDesc.fixed() : RAPIER.RigidBodyDesc.dynamic().setLinearDamping(0.04).setAngularDamping(0.3);
       d.setTranslation(p.p0.x, p.p0.y, p.p0.z).setRotation({ x: p.q0.x, y: p.q0.y, z: p.q0.z, w: p.q0.w });
       p.body = world.createRigidBody(d);
       p.bb.getSize(s); p.bb.getCenter(c);
@@ -1429,7 +1496,60 @@ try {
       p.prevV = new THREE.Vector3(); p.lastDust = 0;
     }
     for (let i = 0; i < 150; i++) world.step();               // let the ruins settle
-    for (const p of pieces) if (p.kind !== 'static') { p.body.sleep(); p.prevV.set(0, 0, 0); syncMesh(p); }
+    // Phase 10 review: the physics terrain (81 cm grid) smooths the visible terrain's hollows (20 cm grid), so a settled piece
+    // can rest up to ~20 cm above the visible ground. Frozen pieces are lowered onto the fine terrain under their vertices.
+    const fineH = (x, z) => {
+      const gx = clamp((x + T_HALF) / T_FSTEP, 0, T_FN - 1.001), gz = clamp((z + T_HALF) / T_FSTEP, 0, T_FN - 1.001);
+      const ix = Math.floor(gx), iz = Math.floor(gz), fx = gx - ix, fz = gz - iz, h = (i, j) => { const k = fineIdx[j * T_FN + i]; return k >= 0 ? tpos.getY(k) : heightAt(x, z); };
+      return lerp(lerp(h(ix, iz), h(ix + 1, iz), fx), lerp(h(ix, iz + 1), h(ix + 1, iz + 1), fx), fz);
+    };
+    // Settle the frozen pieces onto what they really rest on (Phase 10 review): physics uses boxes for stones and a coarse
+    // heightfield, so pieces hover. From the lowest piece up, the underside vertices look straight down for the first visible
+    // surface (fine terrain, or the true mesh of a nearby stone or of a piece already placed); the piece drops by the smallest gap.
+    const _gv = new THREE.Vector3(), _down = new THREE.Vector3(0, -1, 0), _rc = new THREE.Raycaster(), _bb = new THREE.Box3(), _bb2 = new THREE.Box3();
+    for (const p of pieces) if (p.kind !== 'static') { p.body.sleep(); p.prevV.set(0, 0, 0); syncMesh(p); p.mesh.updateMatrixWorld(true); }
+    if (templeFrozen) {
+      const loose = pieces.filter(p => p.kind !== 'static').map(p => ({ p, bb: _bb.setFromObject(p.mesh).clone() })).sort((u, w) => u.bb.min.y - w.bb.min.y);
+      const placed = pieces.filter(p => p.kind === 'static').map(p => { p.mesh.updateMatrixWorld(true); return { p, bb: new THREE.Box3().setFromObject(p.mesh) }; });
+      let lowered = 0;
+      for (const L of loose) {
+        const p = L.p; p.body.setBodyType(RAPIER.RigidBodyType.Fixed, false);
+        const near = placed.filter(S => S.bb.max.y <= L.bb.min.y + 0.35 && S.bb.min.x < L.bb.max.x + 0.05 && S.bb.max.x > L.bb.min.x - 0.05 && S.bb.min.z < L.bb.max.z + 0.05 && S.bb.max.z > L.bb.min.z - 0.05).map(S => S.p.mesh);
+        const pos = p.mesh.geometry.attributes.position, band = L.bb.min.y + Math.max(0.05, (L.bb.max.y - L.bb.min.y) * 0.12);
+        // On soil, an old fallen stone sits embedded: drop until about a third of its underside touches (at most 25 cm), so
+        // bumpy ground leaves no light under its ends. On stone (a step, another block), keep the exact contact.
+        const gaps = [], step = Math.max(1, Math.floor(pos.count / 400)); let onStone = false, n = 0;
+        for (let v = 0; v < pos.count; v += step) {
+          _gv.fromBufferAttribute(pos, v).applyMatrix4(p.mesh.matrixWorld); if (_gv.y > band) continue; n++;
+          let sup = fineH(_gv.x, _gv.z);
+          if (near.length) { _rc.set(_gv.clone().setY(_gv.y + 0.02), _down); _rc.far = 2; const hit = _rc.intersectObjects(near, false)[0]; if (hit && hit.point.y > sup) { sup = hit.point.y; onStone = true; } }
+          gaps.push(_gv.y - sup);
+        }
+        gaps.sort((u, w) => u - w);
+        const gap = !gaps.length ? 0 : onStone ? gaps[0] : Math.min(gaps[0] + 0.25, Math.max(gaps[0], gaps[Math.floor(gaps.length * 0.33)]));
+        if (n && gap > 0.008 && gap < 0.8) { const q = p.body.translation(); p.body.setTranslation({ x: q.x, y: q.y - gap + 0.004, z: q.z }, false); syncMesh(p); p.mesh.updateMatrixWorld(true); lowered++; }
+        placed.push({ p, bb: new THREE.Box3().setFromObject(p.mesh) });
+      }
+      console.info('frozen pieces settled onto their visible support:', lowered, 'of', loose.length);
+      window.__settled = { lowered, of: loose.length };
+      // Contact shadows (Phase 10 review): no light reaches under a fallen piece (moon too weak, braziers' shadows short, pieces
+      // not in the baked lightmaps), so without a dark patch where it meets the ground it reads as floating. A soft patch that
+      // follows the fine terrain under each piece's footprint, darkest in the middle.
+      for (const m of contactShadows) { scene.remove(m); m.geometry.dispose(); } contactShadows.length = 0;
+      for (const L of loose) {
+        const bb = new THREE.Box3().setFromObject(L.p.mesh), cx = (bb.min.x + bb.max.x) / 2, cz = (bb.min.z + bb.max.z) / 2;
+        const hx = (bb.max.x - bb.min.x) * 0.62 + 0.15, hz = (bb.max.z - bb.min.z) * 0.62 + 0.15, N = 12;
+        const pos = new Float32Array((N + 1) * (N + 1) * 3), uvs = new Float32Array((N + 1) * (N + 1) * 2), idx = [];
+        for (let j = 0; j <= N; j++) for (let i = 0; i <= N; i++) {
+          const u = i / N, v = j / N, x = cx + (u * 2 - 1) * hx, z = cz + (v * 2 - 1) * hz, k = j * (N + 1) + i;
+          pos.set([x, fineH(x, z) + 0.012, z], k * 3); uvs.set([u, v], k * 2);
+          if (i < N && j < N) idx.push(k, k + N + 1, k + 1, k + 1, k + N + 1, k + N + 2);
+        }
+        const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.BufferAttribute(uvs, 2)); g.setIndex(idx);
+        const m = new THREE.Mesh(g, contactMat); m.renderOrder = 1; m.frustumCulled = false; scene.add(m); contactShadows.push(m);
+      }
+    }
+
   }
   function syncMesh(o) { const t = o.body.translation(), r = o.body.rotation(); o.mesh.position.set(t.x, t.y, t.z); o.mesh.quaternion.set(r.x, r.y, r.z, r.w); }
 
@@ -1608,10 +1728,16 @@ try {
     while (pendingRupture.length) { const [o, f, pt] = pendingRupture.shift(); rupture(o, f, pt); }
   }
   function syncFracDebris() { for (const d of fracDebris) if (!d.frozen && !d.body.isSleeping()) { syncMesh(d); d.mesh.scale.setScalar(d.mesh.scale.x); } }
+  function setPhase10(on) {                                                         // C: endless land (Phase 10) vs v09 world edge
+    landMesh.visible = on; VF.edge.value = on ? 0.035 : 0.12;
+    $('bStone').textContent = ''; $('bStone').append(on ? 'Endless land (v10)' : 'Endless land (v09)', Object.assign(document.createElement('kbd'), { textContent: 'C' }));
+    cmpEl.textContent = on ? 'After: endless land (v10)' : 'Before: world edge (v09)'; cmpEl.classList.add('show');
+    clearTimeout(cmpTimer); cmpTimer = setTimeout(() => cmpEl.classList.remove('show'), 1800);
+  }
   function setPhase9(on) {                                                          // C: grass and damage masks (Phase 9) vs v08
     grassOn = on; grassNear.visible = grassMid.visible = on; DMG.on.value = on ? 1 : 0;
+    for (const m of contactShadows) m.visible = on;
     templeFrozen = on; for (const pc of pieces) if (pc.kind !== 'static' && pc.body) pc.body.setBodyType(on ? RAPIER.RigidBodyType.Fixed : RAPIER.RigidBodyType.Dynamic, true);
-    $('bStone').textContent = ''; $('bStone').append(on ? 'Grass and scars (v09)' : 'Grass and scars (v08)', Object.assign(document.createElement('kbd'), { textContent: 'C' }));
     cmpEl.textContent = on ? 'After: grass and scars (v09)' : 'Before: bare ground (v08)'; cmpEl.classList.add('show');
     clearTimeout(cmpTimer); cmpTimer = setTimeout(() => cmpEl.classList.remove('show'), 1800);
   }
@@ -1972,14 +2098,22 @@ try {
   addEventListener('resize', resize); resize();
 
   // ---------------- cinematic flythrough ----------------
+  // Phase 10: one continuous ~42 s flight through every feature (approach over the land and mountains, the hill and its
+  // boulders, low over the grass at the west corner, the braziers in the rain, along the colonnade, the temple struck, wide).
   const SHOTS = [
-    { t: 0,    p: [36, 40, -82], l: [0, 6, -10] },
-    { t: 5,    p: [12, 24, -54], l: [0, 9, -34] },
-    { t: 9.5,  p: [-14, 13, -32], l: [0, 4, -14] },
-    { t: 14,   p: [-17, 4.5, -8], l: [0, 3.2, -2] },
-    { t: 18.5, p: [-7.5, 2.5, 15.5], l: [0, 3.6, 0] },
-    { t: 23,   p: [9, 3.4, 19.5], l: [0, 3.2, 0] },
-    { t: 27.5, p: [26, 12, 30],   l: [0, 2.5, 0] },
+    { t: 0,  p: [60, 45, -140], l: [0, 22, -10] },          // looking over the valley: the storm and the tiny temple
+    { t: 4,  p: [25, 48, -88],  l: [0, 10, -35] },
+    { t: 8,  p: [6, 34, -52],   l: [-2, 8, -22] },          // the hill and its boulders
+    { t: 12, p: [-15, 7, -22],  l: [-6, 2, -6] },
+    { t: 16, p: [-18, 3, 4],    l: [-8, 1.5, 10] },         // the west corner: a boulder grazes it
+    { t: 19, p: [-14, 1.0, 16], l: [-6, 0.8, 12] },         // down into the grass (Phase 10 review: a long, slow pass)
+    { t: 23, p: [-9, 0.85, 22], l: [-3, 1.0, 12] },
+    { t: 27, p: [-6.5, 1.0, 15.5], l: [4.2, 1.8, 9.2] },   // west of the gate, clear of its pillars
+    { t: 30, p: [2, 2.3, 13],   l: [4.2, 2.0, 9.2] },       // the braziers in the rain
+    { t: 33, p: [12, 2.8, 10],  l: [4, 2.5, 0] },           // along the colonnade
+    { t: 37, p: [17, 7, -2],    l: [2, 7, -3] },            // the temple struck
+    { t: 41, p: [24, 11, 18],   l: [0, 3, 0] },
+    { t: 44, p: [26, 12, 30],   l: [0, 2.5, 0] },
   ];
   const INTRO_END = SHOTS[SHOTS.length - 1].t;
   const camCurve = new THREE.CatmullRomCurve3(SHOTS.map(s => new THREE.Vector3(...s.p)), false, 'centripetal');
@@ -1994,18 +2128,40 @@ try {
     }
     return 1;
   }
+
+  // Clipping check for the intro path (Phase 10): sample the path, report points closer than 0.8 m to the ground or 0.6 m to
+  // a temple stone (1.2 m since the Phase 10 review). Run once the physics world exists; ?introcheck logs it, and __storm.introCheck() returns it.
+  function introCheck() {
+    const bad = [], ball = new RAPIER.Ball(1.2);                                       // 1.2 m: no grazing past stones either
+    for (let k = 0; k <= 400; k++) {
+      const tt = INTRO_END * k / 400, q = camCurve.getPoint(shotParam(tt));
+      const clear = q.y - heightAt(clamp(q.x, -T_HALF, T_HALF), clamp(q.z, -T_HALF, T_HALF));
+      let hit = false; world.intersectionsWithShape({ x: q.x, y: q.y, z: q.z }, { x: 0, y: 0, z: 0, w: 1 }, ball, c => { if (templeCols.has(c.handle)) { hit = true; return false; } return true; });
+      if (clear < 0.6 || hit) bad.push({ t: +tt.toFixed(2), p: q.toArray().map(v => +v.toFixed(1)), clear: +clear.toFixed(2), stone: hit });
+    }
+    return bad;
+  }
+  function introPreview(tt) {                                                          // framing check: camera at time tt of the flight
+    if (introT >= 0) endIntro(); const u = shotParam(tt);
+    camera.position.copy(camCurve.getPoint(u)); controls.target.copy(lookCurve.getPoint(u)); controls.update();
+  }
   const _look = new THREE.Vector3();
   function startIntro() {
     introT = 0; controls.enabled = false;
     document.body.classList.add('cine'); document.body.classList.remove('free');
     introEvents = [
-      { t: 0.6, f: () => triggerStrike() },
-      { t: 1.2, f: () => $('title').classList.add('show') },
-      { t: 2.2, f: () => releaseBoulders(3, -56, -48) },
-      { t: 5.8, f: () => $('title').classList.remove('show') },
-      { t: 7.0, f: () => releaseBoulders(2, -50, -44) },
-      { t: 12.4, f: () => strikeTemple() },
-      { t: 14.0, f: () => releaseBoulders(2, -30, -24) },
+      { t: 0.5, f: () => triggerStrike() },
+      { t: 1.0, f: () => $('title').classList.add('show') },
+      { t: 3.0, f: () => triggerStrike() },
+      { t: 5.0, f: () => $('title').classList.remove('show') },
+      { t: 5.0, f: () => releaseBoulders(3, -56, -48) },
+      { t: 8.0, f: () => triggerStrike() },
+      { t: 15.0, f: () => { const x = -10.2, z = 17; spawnRock(x, heightAt(x, z) + 1.05, z, 1.0, { x: -0.15, y: 0, z: -10 }); } },   // grazes the west corner
+      { t: 17.5, f: () => spawnRock(-8, heightAt(-8, 12.5) + 6, 12.5, 0.9, { x: 0.5, y: -4, z: -1 }) },                              // shatters in front
+      { t: 20.0, f: () => triggerStrike() },                                                                                         // lights the grass
+      { t: 25.0, f: () => triggerStrike() },
+      { t: 36.0, f: () => strikeTemple() },
+      { t: 41.5, f: () => triggerStrike() },
     ];
   }
   function endIntro() {
@@ -2016,6 +2172,37 @@ try {
     nextWave = rand(6, 10);
   }
   $('skip').onclick = () => endIntro();
+  $('menuBtn').onclick = () => $('ui').classList.toggle('collapsed');
+
+  // ---------------- free roaming (Phase 10) ----------------
+  // WASD (and ZQSD) move on the horizontal plane along the view, arrows Up/Down change the height, Shift runs. The camera is
+  // a small sphere that stops against the temple's stones (Rapier shape test, sliding along walls), stays inside the map and
+  // above the ground; the orbit target moves with it.
+  const roamKeys = new Set(), roamBall = new RAPIER.Ball(0.35), _rf = new THREE.Vector3(), _rr = new THREE.Vector3(), _rd = new THREE.Vector3();
+  addEventListener('keydown', e => { if (e.target.tagName === 'INPUT') return; const k = e.key.toLowerCase();
+    if (['w', 'a', 's', 'd', 'z', 'q', 'arrowup', 'arrowdown', 'shift'].includes(k)) { roamKeys.add(k); if (k.startsWith('arrow')) e.preventDefault(); } });
+  addEventListener('keyup', e => roamKeys.delete(e.key.toLowerCase()));
+  addEventListener('blur', () => roamKeys.clear());
+  const roamFree = q => { let free = true;
+    world.intersectionsWithShape({ x: q.x, y: q.y, z: q.z }, { x: 0, y: 0, z: 0, w: 1 }, roamBall, c => { if (templeCols.has(c.handle)) { free = false; return false; } return true; });
+    return free; };
+  function roam(dt) {
+    if (introT >= 0 || !roamKeys.size) return;
+    const sp = (roamKeys.has('shift') ? 14 : 6) * dt;
+    camera.getWorldDirection(_rf); _rf.y = 0; if (_rf.lengthSq() < 1e-6) return; _rf.normalize(); _rr.set(-_rf.z, 0, _rf.x);
+    _rd.set(0, 0, 0);
+    if (roamKeys.has('w') || roamKeys.has('z')) _rd.addScaledVector(_rf, sp);
+    if (roamKeys.has('s')) _rd.addScaledVector(_rf, -sp);
+    if (roamKeys.has('d')) _rd.addScaledVector(_rr, sp);
+    if (roamKeys.has('a') || roamKeys.has('q')) _rd.addScaledVector(_rr, -sp);
+    if (roamKeys.has('arrowup')) _rd.y += sp * 0.6;
+    if (roamKeys.has('arrowdown')) _rd.y -= sp * 0.6;
+    const c = camera.position, LIM = 58;
+    const tryMove = d => { const q = c.clone().add(d);
+      q.x = clamp(q.x, -LIM, LIM); q.z = clamp(q.z, -LIM, LIM); q.y = clamp(q.y, heightAt(q.x, q.z) + 0.5, 45);
+      if (!roamFree(q)) return false; const moved = q.sub(c); c.add(moved); controls.target.add(moved); return true; };
+    if (!tryMove(_rd)) { tryMove(_v.set(_rd.x, 0, 0)); tryMove(_v.set(0, 0, _rd.z)); tryMove(_v.set(0, _rd.y, 0)); }   // slide along walls
+  }
 
   // ---------------- UI ----------------
   let rainLevel = 0.8, autoWaves = true, nextWave = 9;
@@ -2090,13 +2277,13 @@ try {
     cmpEl.textContent = on ? 'After: fog and rain (v07)' : 'Before: fog and rain (v06)'; cmpEl.classList.add('show');
     clearTimeout(cmpTimer); cmpTimer = setTimeout(() => cmpEl.classList.remove('show'), 1800);
   }
-  $('bStone').onclick = () => setPhase9(!grassOn);
+  $('bStone').onclick = () => setPhase10(!landMesh.visible);
   $('bPerf').onclick = togglePerf;
   $('sound').onclick = () => { const on = sfx.toggle(); $('sound').textContent = on ? 'Sound on' : 'Sound off'; $('sound').classList.toggle('on', on); };
   addEventListener('keydown', e => {
     if (e.target.tagName === 'INPUT') return;
     const k = e.key.toLowerCase();
-    if (k === 'b') { if (DEMO && (DEMO_MODE === 'colonnade' || DEMO_MODE === 'brazier')) toggleBraziers(); else release(); } else if (k === 'l') triggerStrike(); else if (k === 'r') reset(); else if (k === 't') strikeTemple(true); else if (k === 'c') setPhase9(!grassOn); else if (k === 'x') setFracture(!fracOn); else if (k === 'h') setAtmosphere(!atmosphere); else if (k === 'o') slowMo = !slowMo; else if (k === 'j') setRealLightning(!realLightning); else if (k === 'f') setLivingFire(!livingFire); else if (k === 'k') setLightmaps(!lmOn); else if (k === 'd') setDensity(DENS > 1 ? 1 : 10); else if (k === 'p') togglePerf();
+    if (k === 'b') { if (DEMO && (DEMO_MODE === 'colonnade' || DEMO_MODE === 'brazier')) toggleBraziers(); else release(); } else if (k === 'l') triggerStrike(); else if (k === 'r') reset(); else if (k === 't') strikeTemple(true); else if (k === 'c') setPhase10(!landMesh.visible); else if (k === 'g') setPhase9(!grassOn); else if (k === 'x') setFracture(!fracOn); else if (k === 'h') setAtmosphere(!atmosphere); else if (k === 'o') slowMo = !slowMo; else if (k === 'j') setRealLightning(!realLightning); else if (k === 'f') setLivingFire(!livingFire); else if (k === 'k') setLightmaps(!lmOn); else if (k === 'n') setDensity(DENS > 1 ? 1 : 10); else if (k === 'm') $('ui').classList.toggle('collapsed'); else if (k === 'p') togglePerf();
     else if (k === 'escape' && introT >= 0) endIntro();
   });
   const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
@@ -2108,6 +2295,37 @@ try {
   });
 
   // ---------------- build & run ----------------
+  // Column drums (Phase 10): the scene leaves 11-33 mm joints between stacked drums (sky visible at low angle). Stretch each
+  // drum a little in height so that it meets its neighbours (shared joints split in two; the top drum meets the capital).
+  {
+    const cols = new Map(), caps = [];
+    for (const p of pieces) {
+      const m = p.mesh.name.match(/^Drum_C(\d+)_(\d+)/);
+      if (m) { if (!cols.has(m[1])) cols.set(m[1], []); cols.get(m[1]).push(p); }
+      else if (p.mesh.name.startsWith('Block_Cap')) caps.push(p);
+    }
+    const wy = (p, ly) => p.p0.y + ly;
+    let fixed = 0;
+    for (const list of cols.values()) {
+      list.sort((a, b) => wy(a, a.bb.min.y) - wy(b, b.bb.min.y));
+      const top = list[list.length - 1], tx = top.p0.x, tz = top.p0.z;
+      const cap = caps.find(c => Math.hypot(c.p0.x - tx, c.p0.z - tz) < 0.6 && wy(c, c.bb.min.y) > wy(top, top.bb.max.y) - 0.01);
+      const lims = list.map((p, i) => {
+        const lo = wy(p, p.bb.min.y), hi = wy(p, p.bb.max.y);
+        const L = i === 0 ? lo : (wy(list[i - 1], list[i - 1].bb.max.y) + lo) / 2;
+        const H = i < list.length - 1 ? (hi + wy(list[i + 1], list[i + 1].bb.min.y)) / 2 : (cap ? Math.max(hi, wy(cap, cap.bb.min.y)) : hi);
+        return [lo, hi, L, H];
+      });
+      list.forEach((p, i) => {
+        const [lo, hi, L, H] = lims[i]; if (H - L - (hi - lo) < 0.0005 || Math.abs(p.q0.x) + Math.abs(p.q0.z) > 0.02) return;   // upright drums only
+        const pos = p.mesh.geometry.attributes.position, k = (H - L) / (hi - lo);
+        for (let v = 0; v < pos.count; v++) pos.setY(v, (L + (p.p0.y + pos.getY(v) - lo) * k) - p.p0.y);
+        pos.needsUpdate = true; p.mesh.geometry.computeBoundingBox(); p.mesh.geometry.computeBoundingSphere();
+        p.bb.min.y = L - p.p0.y; p.bb.max.y = H - p.p0.y; fixed++;
+      });
+    }
+    console.info('drum joints closed on', fixed, 'drums');
+  }
   setMsg('Settling the ruins…'); await nextFrame();
   buildWorld();
   // Static stones never move: merge them per 5 m cell (a few dozen draw calls instead of ~480). Not one single mesh: separate
@@ -2198,7 +2416,7 @@ try {
     // camera
     camera.position.sub(shakeOff);
     if (introT >= 0) {
-      introT += dt;
+      introT += Math.min(rawDt, 0.1);                                                   // real time: the flight keeps its length (Phase 10)
       for (const ev of introEvents) if (!ev.done && introT >= ev.t) { ev.done = true; ev.f(); }
       const u = shotParam(introT);
       camera.position.copy(camCurve.getPoint(u)); camera.lookAt(lookCurve.getPoint(u));
@@ -2278,6 +2496,7 @@ try {
     }
     WET.value = atmosphere ? Math.min(1, rainLevel / 0.6) : 0;
     updateTrample(dt);                                                               // Phase 9 grass
+    roam(rawDt);                                                                     // Phase 10 free roaming
     if (grassOn) for (const c of grassComputes) renderer.compute(c);                       // wet with the rain; dry in the v06 comparison
     if (atmosphere && DRIPS.length && Math.random() < dt * 40 * WET.value) for (let n = 1 + (Math.random() * 2 | 0); n > 0; n--) {   // ~40 drips/s
       const q = DRIPS[Math.random() * DRIPS.length | 0];
@@ -2310,7 +2529,7 @@ try {
     }
   });
   window.__storm = { ok: true, pieces: pieces.length, get boulders() { return boulders.length; }, get chunks() { return chunks.length; },
-    get disturbed() { return pieces.filter(p => p.kind !== 'static' && p.mesh.position.distanceTo(p.p0) > 0.6).length; }, skip: () => endIntro(), strikeTemple: () => strikeTemple(), sfx, renderer, setDensity, setGranite, setGround, setLightmaps, setLivingFire, FIRE, braziers, LIGHT, embers, setRealLightning, strikeTemple, scorches, setAtmosphere, HFOG, RAINL, VF, setFracture, fracDebris, boulders, FRAC, setPhase9, GRS, refreshGrassHeights, DMG, get dmgCount() { return dmgCount; }, spawnRock, get fracLast() { return fracLast; }, get slowMo() { return slowMo; }, set slowMo(v) { slowMo = v; }, get strike() { return strike; }, BU, get lmCool() { return LM_COOL.value; }, set lmCool(v) { LM_COOL.value = v; }, get lmWarm() { return LM_WARM.value; }, set lmWarm(v) { LM_WARM.value = v; }, toggleBraziers: () => toggleBraziers(), get demoDrift() { return demoDrift; }, set demoDrift(v) { demoDrift = v; }, get perf() { return window.__perf; }, introAt: t => { introT = t; }, release, camera, controls, dustBurst, flash: () => flash,
+    get disturbed() { return pieces.filter(p => p.kind !== 'static' && p.mesh.position.distanceTo(p.p0) > 0.6).length; }, skip: () => endIntro(), strikeTemple: () => strikeTemple(), sfx, renderer, setDensity, setGranite, setGround, setLightmaps, setLivingFire, FIRE, braziers, LIGHT, embers, setRealLightning, strikeTemple, scorches, setAtmosphere, HFOG, RAINL, VF, setFracture, fracDebris, boulders, FRAC, setPhase9, GRS, refreshGrassHeights, introCheck, introPreview, setPhase10, piecesList: pieces, terrainMesh: terrain, DMG, get dmgCount() { return dmgCount; }, spawnRock, get fracLast() { return fracLast; }, get slowMo() { return slowMo; }, set slowMo(v) { slowMo = v; }, get strike() { return strike; }, BU, get lmCool() { return LM_COOL.value; }, set lmCool(v) { LM_COOL.value = v; }, get lmWarm() { return LM_WARM.value; }, set lmWarm(v) { LM_WARM.value = v; }, toggleBraziers: () => toggleBraziers(), get demoDrift() { return demoDrift; }, set demoDrift(v) { demoDrift = v; }, get perf() { return window.__perf; }, introAt: t => { introT = t; }, release, camera, controls, dustBurst, flash: () => flash,
     get bpos() { return boulders.map(b => b.mesh.position.toArray().map(v => +v.toFixed(1))).concat(['sim', +simTime.toFixed(1), 'chunks', chunks.length]); },
     get disturbedNames() { return pieces.filter(p => p.kind !== 'static' && p.mesh.position.distanceTo(p.p0) > 0.6).map(p => p.mesh.name + ':' + p.mesh.position.distanceTo(p.p0).toFixed(1)); } };
 } catch (err) {
