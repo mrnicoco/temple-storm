@@ -6,10 +6,10 @@ Short, living status of the project. Update it every time a phase starts or clos
 
 | | |
 |---|---|
-| Latest validated version | `v05-living-lights` (tag), folder `~/blender_bake_demo/temple_storm/v05_living_lights/` |
-| Phase in progress | Phase 6 — Realistic lightning (`v06-lightning`), branch `phase/06-lightning` |
-| Next phase | Phase 6 — Realistic lightning (`v06-lightning`) |
-| Open decisions for the next phase | To be asked at the start of Phase 6 |
+| Latest validated version | `v06-lightning` (tag), folder `~/blender_bake_demo/temple_storm/v06_lightning/` |
+| Phase in progress | None |
+| Next phase | Phase 7 (see docs/PLAN.md) |
+| Open decisions for the next phase | To be asked at the start of Phase 7 |
 | Public site | https://temple-storm.pages.dev (Cloudflare Pages project `temple-storm`, deployed from `site/` by `.github/workflows/deploy.yml`) |
 
 ## Versions
@@ -22,6 +22,7 @@ Short, living status of the project. Update it every time a phase starts or clos
 | `v03-ground` | `temple_storm/v03_ground/` | `/v03-ground/` | `docs/phases/03-ground/README.md` |
 | `v04-baked-light` | `temple_storm/v04_baked_light/` (published from `page/`) | `/v04-baked-light/` | `docs/phases/04-baked-light/README.md` |
 | `v05-living-lights` | `temple_storm/v05_living_lights/` (published from `page/`) | `/v05-living-lights/` | `docs/phases/05-living-lights/README.md` |
+| `v06-lightning` | `temple_storm/v06_lightning/` (published from `page/`) | `/v06-lightning/` | `docs/phases/06-lightning/README.md` |
 
 ## Decisions taken
 
@@ -47,6 +48,7 @@ Short, living status of the project. Update it every time a phase starts or clos
 | 2026-11-25 | 4 | **High-resolution lightmaps**; from v04 a version is **a folder** (`index.html` + asset files, 25 MiB per file) instead of one self-contained HTML file. GPU texture compression deferred. |
 | 2026-11-25 | 5 | Both braziers cast real-time shadows (512 px); lively fire character. |
 | 2026-11-25 | 5 | After review: storm night with the **moon fully hidden** (faint diffuse glow); **braziers are the main light**; braziers **modelled in Blender**; flames from a **Blender fire simulation flipbook**; Phase 5 extended in steps 5.1 to 5.5 (docs/PLAN.md). |
+| 2026-11-25 | 6 | Temple struck about every 20 s; burns kept until Reset (at most 20); automatic slow motion on `T` strikes. |
 
 ## Working setup
 

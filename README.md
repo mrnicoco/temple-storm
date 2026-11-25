@@ -46,6 +46,7 @@ Work proceeds one plan step at a time. Each validated step is a commit tagged `v
 | `v03-ground` | Mountain ground (four Blender-baked surfaces, terrain masks, sculpted 20 cm terrain), escarpment with simulated talus, mud in craters. |
 | `v04-baked-light` | Light baked in Cycles per source (moon, sky, each brazier), scaled live; static temple; version folders. |
 | `v05-living-lights` | Storm night lit by living fire: bronze braziers modelled in Blender, simulated flames, real-time and computed shadows, fine sparks, smoke and steam. |
+| `v06-lightning` | Lightning that forms like the real thing (stepped leader, return stroke, restrikes) and strikes the temple: chips, sparks, steam and a lasting Lichtenberg burn. |
 
 ## Controls
 
