@@ -389,14 +389,16 @@ try {
   scene.background = FOG.clone();
   // Height fog (Phase 7): density dens * exp(-fall * (y - base)), integrated exactly along each view ray, plus a thin
   // uniform veil (far rain). Mist pools in the plaza and the gully; the hill emerges. ?fogd= ?fogf= ?fogv= to try values.
-  const HFOG = { dens: uniform(+(PARAMS.get('fogd') ?? 0.025)), fall: uniform(+(PARAMS.get('fogf') ?? 0.3)), base: uniform(0.0),
-                 veil: uniform(+(PARAMS.get('fogv') ?? 0.004)), color: uniform(FOG.clone()) };
+  // Soft falloff (density halves every ~6 m, after review: no sharp fog line).
+  const HFOG = { dens: uniform(+(PARAMS.get('fogd') ?? 0.016)), fall: uniform(+(PARAMS.get('fogf') ?? 0.12)), base: uniform(0.0),
+                 veil: uniform(+(PARAMS.get('fogv') ?? 0.005)), color: uniform(FOG.clone()) };
   const heightFogFactor = Fn(() => {
     const d = positionWorld.sub(cameraPosition), dist = d.length().max(0.001), rdy = d.y.div(dist);
     const a = HFOG.dens.mul(HFOG.fall.negate().mul(cameraPosition.y.sub(HFOG.base)).exp());
     const k = HFOG.fall.mul(rdy);
     const integ = k.abs().lessThan(0.001).select(a.mul(dist), a.mul(oneMinus(k.negate().mul(dist).exp())).div(k));
-    return oneMinus(integ.add(HFOG.veil.mul(dist)).negate().exp());
+    const patchy = mx_noise_float(positionWorld.mul(0.05).add(vec3(time.mul(0.03), 0.0, time.mul(0.02)))).mul(0.2).add(1.0);   // drifting patches, +-20%
+    return oneMinus(integ.mul(patchy).add(HFOG.veil.mul(dist)).negate().exp());
   })();
   scene.fogNode = fog(HFOG.color, heightFogFactor);
 
