@@ -31,6 +31,12 @@ body.cine #sound{bottom:calc(11vh + 16px)}
 #cmp.show{opacity:1}
 #ui{position:fixed;top:16px;right:16px;width:252px;padding:16px;background:var(--panel);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border:1px solid var(--line);border-radius:14px;z-index:2;opacity:0;pointer-events:none;transition:opacity 1.2s}
 body.free #ui{opacity:1;pointer-events:auto}
+body.free #ui.collapsed{opacity:0;pointer-events:none;transform:translateY(-6px)}
+#ui{transition:opacity .35s,transform .35s}
+#menuBtn{position:fixed;top:16px;right:16px;z-index:3;width:38px;height:38px;border-radius:10px;border:1px solid var(--line);background:var(--panel);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);color:inherit;font-size:18px;line-height:1;cursor:pointer;opacity:0;pointer-events:none;transition:opacity 1.2s}
+body.free #menuBtn{opacity:.85;pointer-events:auto}
+#menuBtn:hover{opacity:1}
+body.free #ui:not(.collapsed){top:62px}
 #ui h2{margin:0 0 2px;font:500 18px/1.2 "Cormorant Garamond",Georgia,serif;letter-spacing:.08em}
 .sub{color:var(--muted);font-size:11.5px}
 .label{font-size:10.5px;letter-spacing:.13em;text-transform:uppercase;color:var(--muted);margin:15px 0 8px}
@@ -66,7 +72,8 @@ body.free #hint{opacity:1}
 <div id="title"><h1>Temple of the Storm</h1><p>Blender-baked ruins · real-time physics</p></div>
 <button id="skip">Skip intro ›</button>
 <button id="sound">Sound off</button>
-<div id="ui">
+<button id="menuBtn" aria-label="Menu" title="Menu (M)">&#9776;</button>
+<div id="ui" class="collapsed">
   <h2>Temple of the Storm</h2>
   <div class="sub"><span id="stat">—</span></div>
   <div class="label">Action</div>
@@ -76,7 +83,7 @@ body.free #hint{opacity:1}
     <button class="b" id="bReset">Reset ruins<kbd>R</kbd></button>
     <button class="b" id="bTemple" style="grid-column:1/-1">Strike the temple<kbd>T</kbd></button>
     <button class="b" id="bStone">Grass and scars (v09)<kbd>C</kbd></button>
-    <button class="b" id="bDensity">Dense particles<kbd>D</kbd></button>
+    <button class="b" id="bDensity">Dense particles<kbd>N</kbd></button>
     <button class="b" id="bPerf">Stats<kbd>P</kbd></button>
     <button class="b" id="bReplay" style="grid-column:1/-1">Replay flythrough</button>
   </div>
@@ -2016,6 +2023,37 @@ try {
     nextWave = rand(6, 10);
   }
   $('skip').onclick = () => endIntro();
+  $('menuBtn').onclick = () => $('ui').classList.toggle('collapsed');
+
+  // ---------------- free roaming (Phase 10) ----------------
+  // WASD (and ZQSD) move on the horizontal plane along the view, arrows Up/Down change the height, Shift runs. The camera is
+  // a small sphere that stops against the temple's stones (Rapier shape test, sliding along walls), stays inside the map and
+  // above the ground; the orbit target moves with it.
+  const roamKeys = new Set(), roamBall = new RAPIER.Ball(0.35), _rf = new THREE.Vector3(), _rr = new THREE.Vector3(), _rd = new THREE.Vector3();
+  addEventListener('keydown', e => { if (e.target.tagName === 'INPUT') return; const k = e.key.toLowerCase();
+    if (['w', 'a', 's', 'd', 'z', 'q', 'arrowup', 'arrowdown', 'shift'].includes(k)) { roamKeys.add(k); if (k.startsWith('arrow')) e.preventDefault(); } });
+  addEventListener('keyup', e => roamKeys.delete(e.key.toLowerCase()));
+  addEventListener('blur', () => roamKeys.clear());
+  const roamFree = q => { let free = true;
+    world.intersectionsWithShape({ x: q.x, y: q.y, z: q.z }, { x: 0, y: 0, z: 0, w: 1 }, roamBall, c => { if (templeCols.has(c.handle)) { free = false; return false; } return true; });
+    return free; };
+  function roam(dt) {
+    if (introT >= 0 || !roamKeys.size) return;
+    const sp = (roamKeys.has('shift') ? 14 : 6) * dt;
+    camera.getWorldDirection(_rf); _rf.y = 0; if (_rf.lengthSq() < 1e-6) return; _rf.normalize(); _rr.set(-_rf.z, 0, _rf.x);
+    _rd.set(0, 0, 0);
+    if (roamKeys.has('w') || roamKeys.has('z')) _rd.addScaledVector(_rf, sp);
+    if (roamKeys.has('s')) _rd.addScaledVector(_rf, -sp);
+    if (roamKeys.has('d')) _rd.addScaledVector(_rr, sp);
+    if (roamKeys.has('a') || roamKeys.has('q')) _rd.addScaledVector(_rr, -sp);
+    if (roamKeys.has('arrowup')) _rd.y += sp * 0.6;
+    if (roamKeys.has('arrowdown')) _rd.y -= sp * 0.6;
+    const c = camera.position, LIM = 58;
+    const tryMove = d => { const q = c.clone().add(d);
+      q.x = clamp(q.x, -LIM, LIM); q.z = clamp(q.z, -LIM, LIM); q.y = clamp(q.y, heightAt(q.x, q.z) + 0.5, 45);
+      if (!roamFree(q)) return false; const moved = q.sub(c); c.add(moved); controls.target.add(moved); return true; };
+    if (!tryMove(_rd)) { tryMove(_v.set(_rd.x, 0, 0)); tryMove(_v.set(0, 0, _rd.z)); tryMove(_v.set(0, _rd.y, 0)); }   // slide along walls
+  }
 
   // ---------------- UI ----------------
   let rainLevel = 0.8, autoWaves = true, nextWave = 9;
@@ -2096,7 +2134,7 @@ try {
   addEventListener('keydown', e => {
     if (e.target.tagName === 'INPUT') return;
     const k = e.key.toLowerCase();
-    if (k === 'b') { if (DEMO && (DEMO_MODE === 'colonnade' || DEMO_MODE === 'brazier')) toggleBraziers(); else release(); } else if (k === 'l') triggerStrike(); else if (k === 'r') reset(); else if (k === 't') strikeTemple(true); else if (k === 'c') setPhase9(!grassOn); else if (k === 'x') setFracture(!fracOn); else if (k === 'h') setAtmosphere(!atmosphere); else if (k === 'o') slowMo = !slowMo; else if (k === 'j') setRealLightning(!realLightning); else if (k === 'f') setLivingFire(!livingFire); else if (k === 'k') setLightmaps(!lmOn); else if (k === 'd') setDensity(DENS > 1 ? 1 : 10); else if (k === 'p') togglePerf();
+    if (k === 'b') { if (DEMO && (DEMO_MODE === 'colonnade' || DEMO_MODE === 'brazier')) toggleBraziers(); else release(); } else if (k === 'l') triggerStrike(); else if (k === 'r') reset(); else if (k === 't') strikeTemple(true); else if (k === 'c') setPhase9(!grassOn); else if (k === 'x') setFracture(!fracOn); else if (k === 'h') setAtmosphere(!atmosphere); else if (k === 'o') slowMo = !slowMo; else if (k === 'j') setRealLightning(!realLightning); else if (k === 'f') setLivingFire(!livingFire); else if (k === 'k') setLightmaps(!lmOn); else if (k === 'n') setDensity(DENS > 1 ? 1 : 10); else if (k === 'm') $('ui').classList.toggle('collapsed'); else if (k === 'p') togglePerf();
     else if (k === 'escape' && introT >= 0) endIntro();
   });
   const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
@@ -2108,6 +2146,37 @@ try {
   });
 
   // ---------------- build & run ----------------
+  // Column drums (Phase 10): the scene leaves 11-33 mm joints between stacked drums (sky visible at low angle). Stretch each
+  // drum a little in height so that it meets its neighbours (shared joints split in two; the top drum meets the capital).
+  {
+    const cols = new Map(), caps = [];
+    for (const p of pieces) {
+      const m = p.mesh.name.match(/^Drum_C(\d+)_(\d+)/);
+      if (m) { if (!cols.has(m[1])) cols.set(m[1], []); cols.get(m[1]).push(p); }
+      else if (p.mesh.name.startsWith('Block_Cap')) caps.push(p);
+    }
+    const wy = (p, ly) => p.p0.y + ly;
+    let fixed = 0;
+    for (const list of cols.values()) {
+      list.sort((a, b) => wy(a, a.bb.min.y) - wy(b, b.bb.min.y));
+      const top = list[list.length - 1], tx = top.p0.x, tz = top.p0.z;
+      const cap = caps.find(c => Math.hypot(c.p0.x - tx, c.p0.z - tz) < 0.6 && wy(c, c.bb.min.y) > wy(top, top.bb.max.y) - 0.01);
+      const lims = list.map((p, i) => {
+        const lo = wy(p, p.bb.min.y), hi = wy(p, p.bb.max.y);
+        const L = i === 0 ? lo : (wy(list[i - 1], list[i - 1].bb.max.y) + lo) / 2;
+        const H = i < list.length - 1 ? (hi + wy(list[i + 1], list[i + 1].bb.min.y)) / 2 : (cap ? Math.max(hi, wy(cap, cap.bb.min.y)) : hi);
+        return [lo, hi, L, H];
+      });
+      list.forEach((p, i) => {
+        const [lo, hi, L, H] = lims[i]; if (H - L - (hi - lo) < 0.0005 || Math.abs(p.q0.x) + Math.abs(p.q0.z) > 0.02) return;   // upright drums only
+        const pos = p.mesh.geometry.attributes.position, k = (H - L) / (hi - lo);
+        for (let v = 0; v < pos.count; v++) pos.setY(v, (L + (p.p0.y + pos.getY(v) - lo) * k) - p.p0.y);
+        pos.needsUpdate = true; p.mesh.geometry.computeBoundingBox(); p.mesh.geometry.computeBoundingSphere();
+        p.bb.min.y = L - p.p0.y; p.bb.max.y = H - p.p0.y; fixed++;
+      });
+    }
+    console.info('drum joints closed on', fixed, 'drums');
+  }
   setMsg('Settling the ruins…'); await nextFrame();
   buildWorld();
   // Static stones never move: merge them per 5 m cell (a few dozen draw calls instead of ~480). Not one single mesh: separate
@@ -2278,6 +2347,7 @@ try {
     }
     WET.value = atmosphere ? Math.min(1, rainLevel / 0.6) : 0;
     updateTrample(dt);                                                               // Phase 9 grass
+    roam(rawDt);                                                                     // Phase 10 free roaming
     if (grassOn) for (const c of grassComputes) renderer.compute(c);                       // wet with the rain; dry in the v06 comparison
     if (atmosphere && DRIPS.length && Math.random() < dt * 40 * WET.value) for (let n = 1 + (Math.random() * 2 | 0); n > 0; n--) {   // ~40 drips/s
       const q = DRIPS[Math.random() * DRIPS.length | 0];
