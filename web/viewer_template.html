@@ -380,6 +380,10 @@ try {
 
   // ---------------- lights ----------------
   const hemi = new THREE.HemisphereLight('#4a5a7a', '#15110d', 0.8); scene.add(hemi);
+  // Storm night (Phase 5.1, user's choice): the moon is hidden by the clouds (a faint diffuse glow; its directional light
+  // only matters when lightning boosts it), the sky is dark, the braziers are the main light. Baked lightmaps follow
+  // (they are scaled by moon/1.1, sky/0.8 and fire/28, the intensities they were baked at). ?moon= ?sky= ?fire= to try values.
+  const LIGHT = { moon: +(PARAMS.get('moon') ?? 0.08), sky: +(PARAMS.get('sky') ?? 0.3), fire: +(PARAMS.get('fire') ?? 50) };
   const moon = new THREE.DirectionalLight('#9db3e0', 1.1);
   moon.position.set(-42, 52, 22); moon.target.position.set(0, 0, 0);
   moon.castShadow = true; moon.shadow.mapSize.set(2048, 2048);
@@ -1294,8 +1298,8 @@ try {
 
     // storm
     updateLightning(dt);
-    moon.intensity = 1.1 + flash * 9; moon.color.copy(MOON_COL).lerp(FLASH_COL, clamp(flash, 0, 1));
-    hemi.intensity = 0.8 + flash * 3.5;
+    moon.intensity = LIGHT.moon + flash * 9; moon.color.copy(MOON_COL).lerp(FLASH_COL, clamp(flash, 0, 1));
+    hemi.intensity = LIGHT.sky + flash * 3.5;
     LMU.moon.value = moon.intensity / 1.1; LMU.sky.value = hemi.intensity / 0.8;
     LMU_COOL_T.value = LM_META.lm_terrain_cool.weights.moon * LMU.moon.value + LM_META.lm_terrain_cool.weights.sky * LMU.sky.value;   // lightning boosts the baked moon and sky
     sky.position.copy(camera.position);
@@ -1308,7 +1312,7 @@ try {
     // particle emitters
     for (const b of braziers) {
       const fl = fireSignal(b, time, dt); b.fl = fl;
-      b.light.intensity = braziersOn ? 28 * fl * (1 - rainLevel * 0.15) : 0;
+      b.light.intensity = braziersOn ? LIGHT.fire * fl * (1 - rainLevel * 0.15) : 0;
       LMU[b.x < 0 ? 'brazierL' : 'brazierR'].value = b.light.intensity / 28;          // baked glow follows the flicker
       if (livingFire) {                                                              // colour follows intensity; the light follows the flames
         b.light.color.copy(COL_DIM).lerp(COL_BRIGHT, clamp((fl - 0.55) / 0.8, 0, 1));
@@ -1358,7 +1362,7 @@ try {
     }
   });
   window.__storm = { ok: true, pieces: pieces.length, get boulders() { return boulders.length; }, get chunks() { return chunks.length; },
-    get disturbed() { return pieces.filter(p => p.kind !== 'static' && p.mesh.position.distanceTo(p.p0) > 0.6).length; }, skip: () => endIntro(), strikeTemple: () => strikeTemple(), sfx, renderer, setDensity, setGranite, setGround, setLightmaps, setLivingFire, FIRE, braziers, get lmCool() { return LM_COOL.value; }, set lmCool(v) { LM_COOL.value = v; }, get lmWarm() { return LM_WARM.value; }, set lmWarm(v) { LM_WARM.value = v; }, toggleBraziers: () => toggleBraziers(), get demoDrift() { return demoDrift; }, set demoDrift(v) { demoDrift = v; }, get perf() { return window.__perf; }, introAt: t => { introT = t; }, release, camera, controls, dustBurst, flash: () => flash,
+    get disturbed() { return pieces.filter(p => p.kind !== 'static' && p.mesh.position.distanceTo(p.p0) > 0.6).length; }, skip: () => endIntro(), strikeTemple: () => strikeTemple(), sfx, renderer, setDensity, setGranite, setGround, setLightmaps, setLivingFire, FIRE, braziers, LIGHT, get lmCool() { return LM_COOL.value; }, set lmCool(v) { LM_COOL.value = v; }, get lmWarm() { return LM_WARM.value; }, set lmWarm(v) { LM_WARM.value = v; }, toggleBraziers: () => toggleBraziers(), get demoDrift() { return demoDrift; }, set demoDrift(v) { demoDrift = v; }, get perf() { return window.__perf; }, introAt: t => { introT = t; }, release, camera, controls, dustBurst, flash: () => flash,
     get bpos() { return boulders.map(b => b.mesh.position.toArray().map(v => +v.toFixed(1))).concat(['sim', +simTime.toFixed(1), 'chunks', chunks.length]); },
     get disturbedNames() { return pieces.filter(p => p.kind !== 'static' && p.mesh.position.distanceTo(p.p0) > 0.6).map(p => p.mesh.name + ':' + p.mesh.position.distanceTo(p.p0).toFixed(1)); } };
 } catch (err) {
