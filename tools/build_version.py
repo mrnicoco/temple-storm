@@ -15,7 +15,7 @@ html = open(os.path.join(ROOT, "web", "viewer_template.html"), encoding="utf-8")
 open(os.path.join(out, "index.html"), "w", encoding="utf-8").write(html)
 total, files = len(html.encode()), []
 for f in sorted(os.listdir(src)):
-    if f.endswith((".glb", ".jpg", ".png")):
+    if f.endswith((".glb", ".jpg", ".png", ".json")):
         shutil.copy2(os.path.join(src, f), os.path.join(assets, f))
         n = os.path.getsize(os.path.join(assets, f)); total += n; files.append((f, n))
         if n > LIMIT: raise SystemExit(f"{f} is {n / 1e6:.1f} MB, over the 25 MiB per-file limit")

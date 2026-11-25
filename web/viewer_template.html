@@ -75,7 +75,7 @@ body.free #hint{opacity:1}
     <button class="b" id="bStrike">Lightning<kbd>L</kbd></button>
     <button class="b" id="bReset">Reset ruins<kbd>R</kbd></button>
     <button class="b" id="bTemple" style="grid-column:1/-1">Strike the temple<kbd>T</kbd></button>
-    <button class="b" id="bStone">Ground (v03)<kbd>C</kbd></button>
+    <button class="b" id="bStone">Baked light (v04)<kbd>C</kbd></button>
     <button class="b" id="bDensity">Dense particles<kbd>D</kbd></button>
     <button class="b" id="bPerf">Stats<kbd>P</kbd></button>
     <button class="b" id="bReplay" style="grid-column:1/-1">Replay flythrough</button>
@@ -96,7 +96,7 @@ import * as THREE from 'three/webgpu';
 import { Fn, If, uniform, float, int, vec2, vec3, vec4, ivec2, uv, time, attribute, storage, instancedArray, instanceIndex,
   positionLocal, positionView, normalize, mix, smoothstep, saturate, exp, pow, dot, floor, oneMinus, select, sin, fract,
   textureLoad, pass, renderOutput, convertToTexture, screenUV, mx_fractal_noise_float, cameraViewMatrix, varying,
-  texture, triplanarTextures, bumpMap, normalMap, vertexColor, normalLocal, abs, length, mx_noise_float, normalView, positionWorld, normalWorld, cameraPosition,
+  texture, triplanarTextures, bumpMap, lights as lightsOf, exp2, normalMap, vertexColor, normalLocal, abs, length, mx_noise_float, normalView, positionWorld, normalWorld, cameraPosition,
   clamp as tclamp, max as tmax, min as tmin } from 'three/tsl';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { softParticles } from 'three/addons/tsl/utils/SoftParticles.js';
@@ -108,7 +108,7 @@ import * as RAPIER_NS from 'rapier';
 const RAPIER = RAPIER_NS.default ?? RAPIER_NS;
 const PARAMS = new URLSearchParams(location.search);
 const DEMO = PARAMS.has('demo');
-const DEMO_MODE = PARAMS.get('demo') || 'ground';            // ?demo (stone close-up) or ?demo=impact
+const DEMO_MODE = PARAMS.get('demo') || 'colonnade';            // ?demo (stone close-up) or ?demo=impact
 
 // Where the scene and textures live when they are not embedded: '../build/' in development; a version folder's
 // build (tools/build_version.py) sets it to 'assets/' (from v04, each file under the 25 MiB per-file limit).
@@ -583,6 +583,21 @@ try {
   }
   const groundMat = groundMaterial();
 
+  // ---------------- baked lighting (Phase 4): one lightmap per source, each scaled live by its source ----------------
+  const LM_SOURCES = ['moon', 'sky', 'brazierL', 'brazierR'];
+  const LM_META = await (await fetch(ASSET_BASE + 'lightmaps.json')).json();
+  const lmTex = {};
+  await Promise.all(['temple', 'terrain'].flatMap(tg => LM_SOURCES.map(s => loadTex('', `lm_${tg}_${s}.jpg`, false).then(x => {
+    x.wrapS = x.wrapT = THREE.ClampToEdgeWrapping; x.flipY = tg === 'terrain'; x.needsUpdate = true; lmTex[`${tg}_${s}`] = x; }))));
+  const LMU = Object.fromEntries(LM_SOURCES.map(s => [s, uniform(1.0)]));          // live scale of each source (1 = as baked)
+  const lmSum = (tg, uvN) => LM_SOURCES.map(s => {                                   // log-decoded, see scene/bake_light.py
+    const m = LM_META[`lm_${tg}_${s}`], span = Math.log2(1 + m.k * m.lmax);
+    return exp2(texture(lmTex[`${tg}_${s}`], uvN).xyz.mul(span)).sub(1).div(m.k).mul(LMU[s]);
+  }).reduce((a, b) => a.add(b));
+  const withLightmap = (mt, tg, uvN) => { mt.emissiveNode = mt.colorNode.mul(lmSum(tg, uvN)); return mt; };   // albedo x baked light
+  const staticMatLM = withLightmap(graniteMaterial({ tint: [0.9, 0.9, 0.88] }), 'temple', attribute('uvLM', 'vec2'));
+  const groundMatLM = withLightmap(groundMaterial(), 'terrain', vec2(positionWorld.x.add(65).div(130), positionWorld.z.negate().add(65).div(130)));
+
   const terrainMat = new THREE.MeshStandardMaterial({ map: groundMap, bumpMap: groundMap, bumpScale: 1.5, roughness: 0.78, vertexColors: true, color: '#ffffff' });
   const soft = spriteTex(1), softer = spriteTex(0.55, 0.2);
 
@@ -617,6 +632,7 @@ try {
     // Phase 4: the temple is static (baked light); only fallen drums and loose stones stay dynamic
     const loose = m.name.startsWith('Drum_Fallen') || m.name.startsWith('Block_Stone');
     const kind = !loose ? 'static' : m.name.startsWith('Drum') ? 'drum' : 'block';
+    if (kind === 'static' && g.attributes.uv) g.setAttribute('uvLM', g.attributes.uv.clone());   // lightmap UVs, kept before the box projection
     g.computeBoundingBox(); boxUV(g, 0.42);
     {
       const sz = new THREE.Vector3(); g.boundingBox.getSize(sz); const n = g.attributes.position.count;
@@ -720,6 +736,7 @@ try {
     const light = new THREE.PointLight('#ff8a3c', 28, 0, 2); light.position.set(x, y + 2.1, z); scene.add(light);
     braziers.push({ x, y: y + 1.38, z, light, seed: Math.random() * 100 });
   }
+  let braziersOn = true;
 
   // ---------------- physics world ----------------
   let world, terrainCollider = null;
@@ -1107,13 +1124,25 @@ try {
     cmpEl.textContent = on ? 'After: ground (v03)' : 'Before: v02 ground'; cmpEl.classList.add('show');
     clearTimeout(cmpTimer); cmpTimer = setTimeout(() => cmpEl.classList.remove('show'), 1800);
   }
-  $('bStone').onclick = () => setGround(!groundOn);
+  let lmOn = true;
+  function setLightmaps(on) {
+    lmOn = on; terrain.material = on ? groundMatLM : groundMat;
+    if (staticMergedRef.mesh) staticMergedRef.mesh.material = on ? staticMatLM : staticMat;
+    $('bStone').textContent = ''; $('bStone').append(on ? 'Baked light (v04)' : 'No baked light (v03)', Object.assign(document.createElement('kbd'), { textContent: 'C' }));
+    cmpEl.textContent = on ? 'After: baked light (v04)' : 'Before: no baked light (v03)'; cmpEl.classList.add('show');
+    clearTimeout(cmpTimer); cmpTimer = setTimeout(() => cmpEl.classList.remove('show'), 1800);
+  }
+  function toggleBraziers() {
+    braziersOn = !braziersOn; cmpEl.textContent = braziersOn ? 'Braziers lit' : 'Braziers out'; cmpEl.classList.add('show');
+    clearTimeout(cmpTimer); cmpTimer = setTimeout(() => cmpEl.classList.remove('show'), 1800);
+  }
+  $('bStone').onclick = () => setLightmaps(!lmOn);
   $('bPerf').onclick = togglePerf;
   $('sound').onclick = () => { const on = sfx.toggle(); $('sound').textContent = on ? 'Sound on' : 'Sound off'; $('sound').classList.toggle('on', on); };
   addEventListener('keydown', e => {
     if (e.target.tagName === 'INPUT') return;
     const k = e.key.toLowerCase();
-    if (k === 'b') release(); else if (k === 'l') triggerStrike(); else if (k === 'r') reset(); else if (k === 't') strikeTemple(); else if (k === 'c') setGround(!groundOn); else if (k === 'd') setDensity(DENS > 1 ? 1 : 10); else if (k === 'p') togglePerf();
+    if (k === 'b') { if (DEMO && DEMO_MODE === 'colonnade') toggleBraziers(); else release(); } else if (k === 'l') triggerStrike(); else if (k === 'r') reset(); else if (k === 't') strikeTemple(); else if (k === 'c') setLightmaps(!lmOn); else if (k === 'd') setDensity(DENS > 1 ? 1 : 10); else if (k === 'p') togglePerf();
     else if (k === 'escape' && introT >= 0) endIntro();
   });
   const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
@@ -1155,6 +1184,8 @@ try {
     await renderer.compileAsync(scene, camera);
     pipeline.render();
     setGranite(false); setGround(false); await renderer.compileAsync(scene, camera); pipeline.render(); setGranite(true); setGround(true);
+    staticMatLM.lightsNode = groundMatLM.lightsNode = lightsOf([moon, strikeLight, ...braziers.map(b => b.light)]);   // no flat hemisphere on baked surfaces
+    setLightmaps(true); await renderer.compileAsync(scene, camera); pipeline.render();
     cmpEl.classList.remove('show');
     scene.remove(warmRock, warmChunk, warmBolt); warmRock.geometry.dispose(); warmChunk.geometry.dispose(); warmBolt.geometry.dispose(); }
 
@@ -1164,7 +1195,8 @@ try {
     endIntro(); autoWaves = false; $('auto').checked = false; perfEl.hidden = false; controls.autoRotate = false;
     if (DEMO_MODE === 'impact') { camera.position.set(16, 9, -16); controls.target.set(-1, 4, -33); }
     else if (DEMO_MODE === 'stone') DRIFT = { p: [-6.4, 2.2, 9.8], t: [-5.4, 3.0, 4.6], d: [1.1, 0.15, -0.4] };
-    else DRIFT = { p: [9, 1.9, -9], t: [-3, 4.5, -38], d: [3.0, 0.2, 1.0] };                  // ground: low tracking shot
+    else if (DEMO_MODE === 'ground') DRIFT = { p: [9, 1.9, -9], t: [-3, 4.5, -38], d: [3.0, 0.2, 1.0] };   // ground: low tracking shot
+    else DRIFT = { p: [1.35, 2.0, 1.2], t: [0.6, 1.2, 12], d: [0.5, 0.05, 0.3] };          // colonnade (Phase 4)
     if (DRIFT) { camera.position.set(...DRIFT.p); controls.target.set(...DRIFT.t); demoDrift = true; }
     controls.update();
     renderer.domElement.addEventListener('pointerdown', () => { demoDrift = false; }, { once: true });
@@ -1216,6 +1248,7 @@ try {
     updateLightning(dt);
     moon.intensity = 1.1 + flash * 9; moon.color.copy(MOON_COL).lerp(FLASH_COL, clamp(flash, 0, 1));
     hemi.intensity = 0.8 + flash * 3.5;
+    LMU.moon.value = moon.intensity / 1.1; LMU.sky.value = hemi.intensity / 0.8;   // lightning boosts the baked moon and sky
     sky.position.copy(camera.position);
     skyU.flash.value = flash; gradeU.flash.value = flash;
     rainU.cam.value.copy(camera.position); rainU.wind.value.copy(wind); rainU.flash.value = flash;
@@ -1226,7 +1259,9 @@ try {
     // particle emitters
     for (const b of braziers) {
       const fl = 0.78 + 0.22 * vnoise3(time * 7, b.seed, 0) + 0.08 * Math.sin(time * 31 + b.seed);
-      b.light.intensity = 28 * fl * (1 - rainLevel * 0.15);
+      b.light.intensity = braziersOn ? 28 * fl * (1 - rainLevel * 0.15) : 0;
+      LMU[b.x < 0 ? 'brazierL' : 'brazierR'].value = b.light.intensity / 28;          // baked glow follows the flicker
+      if (!braziersOn) continue;
       for (let i = 0, nf = DENS > 1 ? 10 : 4; i < nf; i++) {
         const k = rand(0.6, 1.3);
         fire.emit(b.x + rand(-0.28, 0.28), b.y, b.z + rand(-0.28, 0.28), rand(-0.2, 0.2), rand(1.2, 2.4), rand(-0.2, 0.2), rand(0.35, 0.7), rand(0.45, 0.75), 0.08, 2.3 * k, 0.8 * k, 0.18 * k, 0.5);
@@ -1265,7 +1300,7 @@ try {
     }
   });
   window.__storm = { ok: true, pieces: pieces.length, get boulders() { return boulders.length; }, get chunks() { return chunks.length; },
-    get disturbed() { return pieces.filter(p => p.kind !== 'static' && p.mesh.position.distanceTo(p.p0) > 0.6).length; }, skip: () => endIntro(), strikeTemple: () => strikeTemple(), sfx, renderer, setDensity, setGranite, setGround, get demoDrift() { return demoDrift; }, set demoDrift(v) { demoDrift = v; }, get perf() { return window.__perf; }, introAt: t => { introT = t; }, release, camera, controls, dustBurst, flash: () => flash,
+    get disturbed() { return pieces.filter(p => p.kind !== 'static' && p.mesh.position.distanceTo(p.p0) > 0.6).length; }, skip: () => endIntro(), strikeTemple: () => strikeTemple(), sfx, renderer, setDensity, setGranite, setGround, setLightmaps, toggleBraziers: () => toggleBraziers(), get demoDrift() { return demoDrift; }, set demoDrift(v) { demoDrift = v; }, get perf() { return window.__perf; }, introAt: t => { introT = t; }, release, camera, controls, dustBurst, flash: () => flash,
     get bpos() { return boulders.map(b => b.mesh.position.toArray().map(v => +v.toFixed(1))).concat(['sim', +simTime.toFixed(1), 'chunks', chunks.length]); },
     get disturbedNames() { return pieces.filter(p => p.kind !== 'static' && p.mesh.position.distanceTo(p.p0) > 0.6).map(p => p.mesh.name + ':' + p.mesh.position.distanceTo(p.p0).toFixed(1)); } };
 } catch (err) {

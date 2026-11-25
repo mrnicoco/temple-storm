@@ -65,6 +65,10 @@ for o in eroded: o.select_set(True)
 bpy.context.view_layer.objects.active = eroded[0]
 bpy.ops.object.shade_smooth_by_angle(angle=math.radians(30), keep_sharp_edges=True)
 
+# ---------------- lightmap UVs for the static temple (Phase 4) ----------------
+import lightmap_uv
+print('lightmap uv', lightmap_uv.make(sc))
+
 # ---------------- bake AO to vertex colors ----------------
 sc.render.engine = 'CYCLES'; sc.cycles.samples = 64
 sc.render.bake.target = 'VERTEX_COLORS'; sc.render.bake.use_selected_to_active = False
