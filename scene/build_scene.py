@@ -54,9 +54,10 @@ for _b in boulders.make_all(sc): _b.data.materials.append(mat)
 
 # ---------------- limestone cliffs and outcrops (Phase 3) ----------------
 # ---------------- rock face along the escarpment (Phase 3) ----------------
-import cliff_face
-_cf, _cf_info = cliff_face.make_all(sc, mat)
-print('cliff face', _cf_info)
+import cliff_scans                                      # scanned faces (Poly Haven CC0); cliff_face.py kept for reference
+_cs, _cs_info = cliff_scans.make_all(sc)
+for _o in _cs: _o.data.materials.clear(); _o.data.materials.append(mat)
+print('cliff scans', _cs_info)
 
 # ---------------- erosion (Phase 2) ----------------
 import erode, math
