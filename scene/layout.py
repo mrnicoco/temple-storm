@@ -55,7 +55,7 @@ def height(x, y):
     T = 0.3 * S; L = T / math.tan(math.radians(33.0))                  # scree talus at the foot, 33 degrees
     talus = T * min(1.0, max(0.0, (y - (ye - L)) / L)) ** 1.6 * (1.0 - sstep(ye, ye + 0.3, y))
     ramp = S * sstep(ye - 12.0, ye + 6.0, y)                           # in the ravine the step becomes a steep ramp
-    esc = (cliff * (1.0 - rav) + ramp * rav) + upper + talus * (1.0 - rav)
+    esc = (cliff * (1.0 - rav) + ramp * rav) + upper                  # talus: simulated in terrain_fine.py
     channel = 1.0 - 0.3 * math.exp(-(x / 9.0) ** 2) * sstep(18.0, 40.0, y)
     rim = sstep(34.0, 62.0, abs(x)) * 10.0 + sstep(28.0, 62.0, -y) * 5.0
     rough = fbm(x * 0.07 + 40, y * 0.07, 4, 3) * 3.0 * sstep(24.0, 55.0, y)

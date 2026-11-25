@@ -81,6 +81,18 @@ def compute(X, Y, Hc=None):
     scree = np.clip(scree + alt * (1 - rock - dirt).clip(0, 1), 0, 1)
     tot = dirt + scree + rock; k = np.where(tot > 1, 1 / np.maximum(tot, 1e-6), 1.0)
     dirt, scree, rock = dirt * k, scree * k, rock * k
+    try:                                                       # simulated talus (terrain_fine) becomes scree
+        import terrain_fine
+        if terrain_fine.LAST_TALUS is not None:
+            Tf = terrain_fine.LAST_TALUS; n = Tf.shape[0]
+            gi = np.clip((X + HALF) / SIZE * (n - 1), 0, n - 1.001); gj = np.clip((Y + HALF) / SIZE * (n - 1), 0, n - 1.001)
+            i0, j0 = gi.astype(int), gj.astype(int); fi, fj = gi - i0, gj - j0
+            tal = (Tf[j0, i0] * (1 - fi) + Tf[j0, i0 + 1] * fi) * (1 - fj) + (Tf[j0 + 1, i0] * (1 - fi) + Tf[j0 + 1, i0 + 1] * fi) * fj
+            ts = _sstep(0.08, 0.5, tal)
+            scree = np.maximum(scree, ts); dirt *= 1 - ts; rock *= 1 - 0.8 * ts
+            tot = dirt + scree + rock; k = np.where(tot > 1, 1 / np.maximum(tot, 1e-6), 1.0); dirt, scree, rock = dirt * k, scree * k, rock * k
+    except ImportError:
+        pass
     grass = np.clip(1 - dirt - scree - rock, 0, 1)
     return {"dirt": dirt, "scree": scree, "rock": rock, "grass": grass, "hollow": hollow, "macro": noise(X, Y, 3, 9, 2), "H": Hr}
 
