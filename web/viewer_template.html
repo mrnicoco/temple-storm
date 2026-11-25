@@ -645,7 +645,7 @@ try {
     return oneMinus(f.mul(dD.y.sign().max(0.0)));                            // only below the lip
   };
   const BOWL_SHADE = bowlVis(positionWorld, BOWL[0]).mul(bowlVis(positionWorld, BOWL[1]));
-  for (const gm of [groundMat, groundMatLM]) gm.colorNode = gm.colorNode.mul(BOWL_SHADE);
+  if (PARAMS.get('bowlshade') !== '0') for (const gm of [groundMat, groundMatLM]) gm.colorNode = gm.colorNode.mul(BOWL_SHADE);   // ?bowlshade=0: test
   groundMatLM.emissiveNode = groundMatLM.colorNode.mul(coolT.mul(LM_COOL)
     .add(vec3(...mb.tint).mul(lmDecode(pk.x, mb).mul(LMU.brazierL).add(lmDecode(pk.y, mb).mul(LMU.brazierR))).mul(LM_WARM)));
   // Dynamic objects (boulders, fragments, loose stones): the light coming up from the ground beneath them, read from the
@@ -852,16 +852,17 @@ try {
     if (PARAMS.get('bshadow') !== '0') {                                          // Phase 5: both braziers cast shadows (512 px per cube face)
       const bres = +(PARAMS.get('bres') ?? 256), brad = +(PARAMS.get('brad') ?? 8);   // wide flames: soft shadows       // ?bres= ?brad= to compare softness
       light.castShadow = true; light.shadow.mapSize.set(bres, bres); light.shadow.bias = -0.002; light.shadow.radius = brad;
-      light.shadow.camera.near = 0.2; light.shadow.camera.far = 30; }
+      light.shadow.camera.near = 0.2; light.shadow.camera.far = 14;   // beyond 14 m a brazier shadow is lost in the night
+      light.shadow.autoUpdate = false; light.shadow.needsUpdate = true; }   // updated in turn, one brazier per frame; the first render (warm-up) compiles them
     const flameU = uniform(1.0), flames = [[1.0, 0, 1.0], [0.82, FB.frames / 2, 0.9]].map(([k, ph, sp]) => {   // two billboards, half a loop apart
       const fm = new THREE.Mesh(new THREE.PlaneGeometry(1.6 * k, 2.4 * k), flameMaterial(flameU, ph, sp));
       fm.position.set(x, y + 1.16 + 1.2 * k, z); fm.renderOrder = 3; scene.add(fm); return fm; });   // sim base on the coal bed
     const shimmer = new THREE.Mesh(new THREE.PlaneGeometry(1.3, 1.8), shimmerMat); shimmer.position.set(x, y + 2.9, z); shimmer.renderOrder = 5;
     shimmer.visible = false;   // enabled by the render loop: during the warm-up it would read a canvas-format frame
-    scene.add(shimmer); flames.push(shimmer);                                     // billboarded and toggled with the flames
+    if (PARAMS.get('shimmer') !== '0') { scene.add(shimmer); flames.push(shimmer); }   // ?shimmer=0: test                                     // billboarded and toggled with the flames
     braziers.push({ x, y: y + 1.38, z, light, coalU, flameU, flames, bowl: BOWL[bi], lightBase: light.position.clone(), seed: Math.random() * 100, flare: 0, fl: 1 });
   }
-  let braziersOn = true;
+  let braziersOn = true, shadowTurn = 0;
   // ---------------- living fire (Phase 5): one signal per brazier drives its light (intensity, colour, position), flames,
   // embers, coals, bloom and baked glow. Lively character (user's choice): breathing + variations + crackle + random flares.
   let livingFire = true;
@@ -1432,13 +1433,14 @@ try {
         fire.emit(b.x + rand(-0.28, 0.28), b.y, b.z + rand(-0.28, 0.28), rand(-0.2, 0.2), rand(1.2, 2.4), rand(-0.2, 0.2), rand(0.35, 0.7), rand(0.45, 0.75), 0.08, 2.3 * k, 0.8 * k, 0.18 * k, 0.5);
       }
       if (Math.random() < dt * 3 * (DENS > 1 ? 2 : 1)) spark(b);                       // a few fine sparks
-      if (livingFire && Math.random() < dt * 7) { const k = rand(0.8, 1.2);                // dark smoke, warm from the fire below
+      if (livingFire && PARAMS.get('smoke') !== '0' && Math.random() < dt * 7) { const k = rand(0.8, 1.2);                // dark smoke, warm from the fire below
         smoke.emit(b.x + rand(-0.15, 0.15), b.y + 1.5 + b.flare * 0.3, b.z + rand(-0.15, 0.15), rand(-0.1, 0.1), rand(0.4, 0.8), rand(-0.1, 0.1), rand(4, 6.5), 0.35 * k, 2.0 * k, 0.11, 0.08, 0.06, 0.32); }
       if (livingFire && rainLevel > 0.05 && Math.random() < dt * 10 * rainLevel)            // steam where the rain meets the coals
         smoke.emit(b.x + rand(-0.4, 0.4), b.y + 0.05, b.z + rand(-0.4, 0.4), 0, rand(1.2, 2.2), 0, rand(0.8, 1.5), 0.12, 0.55, 0.55, 0.55, 0.58, 0.22);
       if (b.burst) { b.burst = false;                                                 // a flare throws a sheaf of embers
         for (let i = 0; i < (DENS > 1 ? 8 : 5); i++) spark(b, 1); }
     }
+    { const sb = braziers[shadowTurn++ % braziers.length]; if (sb.light.castShadow) sb.light.shadow.needsUpdate = true; }   // brazier shadows: one per frame, in turn
     if (livingFire && braziersOn) bloomPass.strength.value = 0.55 * (0.85 + 0.15 * (braziers[0].fl + braziers[1].fl) / 2);   // bloom breathes with the fire
     const splashes = Math.floor(rainLevel * 70 * dt * 60 / 2 * (DENS > 1 ? 6 : 1));
     for (let i = 0; i < splashes; i++) {
