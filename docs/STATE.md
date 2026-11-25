@@ -7,7 +7,7 @@ Short, living status of the project. Update it every time a phase starts or clos
 | | |
 |---|---|
 | Latest validated version | `v07-atmosphere` (tag), folder `~/blender_bake_demo/temple_storm/v07_atmosphere/` |
-| Phase in progress | None |
+| Phase in progress | Phase 8 — Realistic rock destruction (`v08-fracture`), branch `phase/08-fracture` |
 | Next phase | Phase 8 (see docs/PLAN.md); carries the impact freezes and slowdown |
 | Open decisions for the next phase | To be asked at the start of Phase 8 |
 | Public site | https://temple-storm.pages.dev (Cloudflare Pages project `temple-storm`, deployed from `site/` by `.github/workflows/deploy.yml`) |
