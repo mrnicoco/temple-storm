@@ -36,17 +36,31 @@ def sstep(a, b, t):
     return t * t * (3 - 2 * t)
 
 
+def escarpment(x):
+    """Escarpment behind the temple (Phase 3): foot line y_e(x) and full step height S(x), in metres."""
+    ye = 45.0 + 4.0 * math.sin(0.07 * x + 0.6) + 2.0 * math.sin(0.19 * x + 1.3)
+    S = 13.0 + 3.0 * math.sin(0.05 * x + 2.0) + 2.0 * math.sin(0.13 * x)
+    return ye, S
+
+
 def height(x, y):
     r = math.hypot(x, y)
     plaza = 1.0 - sstep(15.0, 27.0, r)
     base = fbm(x * 0.03, y * 0.03, 5, 1) * 2.2 + fbm(x * 0.13, y * 0.13, 3, 7) * 0.4
-    hill = (sstep(20.0, 62.0, y) ** 1.25) * 30.0
-    gully = 1.0 - 0.38 * math.exp(-(x / 9.0) ** 2) * sstep(18.0, 40.0, y)
+    ye, S = escarpment(x)
+    rav = math.exp(-(x / 8.0) ** 2)                                  # ravine through the cliffs: the boulders' way down
+    lower = (sstep(18.0, ye, y) ** 1.3) * 9.0                         # slope from the plaza to the cliff foot
+    cliff = S * sstep(ye - 0.05, ye + 0.35, y)                         # near-vertical face (2 fine-grid cells)
+    upper = sstep(ye, 65.0, y) * 8.0                                   # plateau rising behind the cliff
+    T = 0.3 * S; L = T / math.tan(math.radians(33.0))                  # scree talus at the foot, 33 degrees
+    talus = T * min(1.0, max(0.0, (y - (ye - L)) / L)) ** 1.6 * (1.0 - sstep(ye, ye + 0.3, y))
+    ramp = S * sstep(ye - 12.0, ye + 6.0, y)                           # in the ravine the step becomes a steep ramp
+    esc = (cliff * (1.0 - rav) + ramp * rav) + upper + talus * (1.0 - rav)
+    channel = 1.0 - 0.3 * math.exp(-(x / 9.0) ** 2) * sstep(18.0, 40.0, y)
     rim = sstep(34.0, 62.0, abs(x)) * 10.0 + sstep(28.0, 62.0, -y) * 5.0
-    rough = fbm(x * 0.07 + 40, y * 0.07, 4, 3) * 4.0 * sstep(24.0, 55.0, y)
-    h = hill * gully + rim + base + rough
+    rough = fbm(x * 0.07 + 40, y * 0.07, 4, 3) * 3.0 * sstep(24.0, 55.0, y)
+    h = lower * channel + esc + rim + base + rough
     return h * (1 - plaza) + plaza * base * 0.12
-
 
 def terrain():
     """Returns verts, faces, colors (linear RGB) for an N x N grid."""

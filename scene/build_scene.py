@@ -53,9 +53,7 @@ import boulders
 for _b in boulders.make_all(sc): _b.data.materials.append(mat)
 
 # ---------------- limestone cliffs and outcrops (Phase 3) ----------------
-import cliffs
-_cl, _cl_info = cliffs.make_all(sc, mat)
-print('cliffs', _cl_info)
+# the cliff face along the escarpment is decided after the escarpment itself (Phase 3)
 
 # ---------------- erosion (Phase 2) ----------------
 import erode, math
