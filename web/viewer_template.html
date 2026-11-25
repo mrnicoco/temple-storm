@@ -75,7 +75,7 @@ body.free #hint{opacity:1}
     <button class="b" id="bStrike">Lightning<kbd>L</kbd></button>
     <button class="b" id="bReset">Reset ruins<kbd>R</kbd></button>
     <button class="b" id="bTemple" style="grid-column:1/-1">Strike the temple<kbd>T</kbd></button>
-    <button class="b" id="bStone">Fracture (v08)<kbd>C</kbd></button>
+    <button class="b" id="bStone">Grass and scars (v09)<kbd>C</kbd></button>
     <button class="b" id="bDensity">Dense particles<kbd>D</kbd></button>
     <button class="b" id="bPerf">Stats<kbd>P</kbd></button>
     <button class="b" id="bReplay" style="grid-column:1/-1">Replay flythrough</button>
@@ -1028,6 +1028,102 @@ try {
     frMat.colorNode = frMat.userData.base; additiveFogMats.push(frMat);
   }
   const farRain = new THREE.Mesh(frGeo, frMat); farRain.frustumCulled = false; farRain.renderOrder = 4; scene.add(farRain);
+
+  // ---------------- grass (Phase 9) ----------------
+  // Blades of 5 triangles placed entirely in the vertex stage: two world-anchored instance grids around the camera (near
+  // 0-16 m fine blades, mid 14-35 m wider and sparser), cross-faded by shrinking; grass only where the ground mask says so,
+  // never on stone (rain_occ); set on the fine terrain relief; 20-50 cm with ~4% tall tufts; wind with gusts; wet look;
+  // trampled by boulders and fragments (a world texture that recovers in ~12 s).
+  let grassOn = true;
+  const fineHData = new Uint16Array(T_FN * T_FN);
+  const fineHTex = new THREE.DataTexture(fineHData, T_FN, T_FN, THREE.RedFormat, THREE.HalfFloatType);
+  fineHTex.minFilter = fineHTex.magFilter = THREE.LinearFilter;
+  function refreshGrassHeights() {
+    for (let k = 0; k < fineHData.length; k++) { const i = fineIdx[k]; fineHData[k] = THREE.DataUtils.toHalfFloat(i >= 0 ? tpos.getY(i) : 0); }
+    fineHTex.needsUpdate = true;
+  }
+  refreshGrassHeights();
+  const TR_N = 256, trData = new Uint8Array(TR_N * TR_N);
+  const trTex = new THREE.DataTexture(trData, TR_N, TR_N, THREE.RedFormat, THREE.UnsignedByteType);
+  trTex.minFilter = trTex.magFilter = THREE.LinearFilter; trTex.needsUpdate = true;
+  let trTimer = 0;
+  function updateTrample(dt) {
+    trTimer += dt; if (trTimer < 0.1) return;
+    const dec = Math.round(trTimer * 255 / 12); trTimer = 0; let changed = false;
+    for (let k = 0; k < trData.length; k++) if (trData[k]) { trData[k] = Math.max(0, trData[k] - dec); changed = true; }
+    const stamp = (x, y, z, r) => {
+      if (y - r - heightAt(x, z) > 0.35) return;
+      const cx = (x + T_HALF) / T_SIZE * TR_N, cz = (z + T_HALF) / T_SIZE * TR_N, rr = Math.max(1, r / T_SIZE * TR_N);
+      for (let j = Math.floor(cz - rr); j <= Math.ceil(cz + rr); j++) for (let i = Math.floor(cx - rr); i <= Math.ceil(cx + rr); i++) {
+        if (i < 0 || j < 0 || i >= TR_N || j >= TR_N) continue;
+        const d = Math.hypot(i - cx, j - cz) / rr; if (d < 1) { trData[j * TR_N + i] = 255; changed = true; }
+      }
+    };
+    for (const b of boulders) { const q = b.body.translation(); stamp(q.x, q.y, q.z, b.r * 1.1); }
+    if (typeof fracDebris !== 'undefined') for (const d of fracDebris) if (!d.frozen && !d.body.isSleeping()) { const q = d.body.translation(); stamp(q.x, q.y, q.z, d.r); }
+    for (const c of chunks) { const q = c.body.translation(); stamp(q.x, q.y, q.z, c.r); }
+    if (changed) trTex.needsUpdate = true;
+  }
+  const GRS = { wind: uniform(1.0), on: uniform(1.0) };
+  const grassHash = c => c.dot(vec2(12.9898, 78.233)).sin().mul(43758.5453).fract();
+  // Per-tuft work runs once per frame in a compute pass (position on the relief, mask, height, fade, colour, wind, trample)
+  // into a storage buffer; the vertex stage only shapes the blades. Each instance is a tuft of 3 thin blades.
+  const grassComputes = [];
+  function grassLayer(spacing, extent, wMul, f0, f1, f2, f3) {
+    const N = Math.round(2 * extent / spacing), count = N * N;
+    const A = instancedArray(count, 'vec4'), Bv = instancedArray(count, 'vec4');   // A: x, ground, z, height; B: angle, bend, trample, tint
+    const fill = Fn(() => {
+      const id = float(instanceIndex), iz = id.div(N).floor(), ix = id.sub(iz.mul(N));
+      const cell = vec2(ix, iz).add(vec2(rainU.cam.x, rainU.cam.z).div(spacing).floor()).sub(N / 2);
+      const h1 = grassHash(cell), h2 = grassHash(cell.add(17.3)), h3 = grassHash(cell.add(41.7)), h4 = grassHash(cell.add(7.1)), h5 = grassHash(cell.add(91.3)), h6 = grassHash(cell.add(3.9));
+      const xz = cell.add(vec2(h1, h2)).mul(spacing);
+      const sp = texture(gTex.splat, vec2(xz.x.add(65).div(130), xz.y.negate().add(65).div(130))).level(0);
+      const grassAmt = oneMinus(sp.x.add(sp.y.mul(1.4)).add(sp.z.mul(1.8)).clamp(0.0, 1.0));
+      const ground = texture(fineHTex, vec2(xz.x.add(T_HALF).div(T_FSTEP).add(0.5).div(T_FN), xz.y.add(T_HALF).div(T_FSTEP).add(0.5).div(T_FN))).level(0).x;
+      const ouv = vec2(xz.x.add(OCC.half), xz.y.add(OCC.half)).div(OCC.half * 2);
+      const inG = ouv.x.greaterThan(0.0).and(ouv.x.lessThan(1.0)).and(ouv.y.greaterThan(0.0)).and(ouv.y.lessThan(1.0));
+      const onStone = inG.and(texture(occTex, ouv).level(0).x.mul(OCC.hmax).greaterThan(ground.add(0.15)));
+      const d = xz.sub(vec2(rainU.cam.x, rainU.cam.z)).length();
+      const fade = smoothstep(f0, f1, d).mul(oneMinus(smoothstep(f2, f3, d)));
+      const keep = h3.lessThan(grassAmt.mul(0.95)).and(onStone.not()).select(1.0, 0.0);
+      const H = mix(float(0.2), float(0.5), h4).mul(h5.lessThan(0.04).select(2.2, 1.0)).mul(keep).mul(fade).mul(GRS.on);
+      const tr = texture(trTex, vec2(xz.x.add(T_HALF).div(T_SIZE), xz.y.add(T_HALF).div(T_SIZE))).level(0).x;
+      const gust = mx_noise_float(vec3(xz.mul(0.12).sub(vec2(rainU.wind.x, rainU.wind.z).mul(time.mul(0.05))), time.mul(0.3))).mul(0.5).add(0.5);
+      const dry = smoothstep(0.45, 0.75, mx_noise_float(vec3(xz.mul(0.08), 3.0)).mul(0.5).add(0.5)).mul(0.8).add(h5.mul(0.2));
+      A.element(instanceIndex).assign(vec4(xz.x, ground, xz.y, H));
+      Bv.element(instanceIndex).assign(vec4(h6.mul(6.2832), gust.mul(1.1).add(0.3).mul(GRS.wind), tr, dry.add(h4.mul(0.001).floor())));
+    })().compute(count);
+    grassComputes.push(fill);
+    // tuft geometry: 3 blades x (3 levels of 2 vertices + tip); aBlade = (side -1..1, height 0..1, blade index)
+    const lv = [[-1, 0], [1, 0], [-1, 0.35], [1, 0.35], [-0.75, 0.65], [0.75, 0.65], [0, 1]];
+    const pos = [], blade = [], idx = [];
+    for (let k = 0; k < 3; k++) { const o = k * 7; for (const [sx, hy] of lv) { pos.push(0, 0, 0); blade.push(sx, hy, k); }
+      idx.push(o, o + 1, o + 3, o, o + 3, o + 2, o + 2, o + 3, o + 5, o + 2, o + 5, o + 4, o + 4, o + 5, o + 6); }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3));
+    geo.setAttribute('aBlade', new THREE.BufferAttribute(new Float32Array(blade), 3)); geo.setIndex(idx);
+    const mat = new THREE.MeshStandardNodeMaterial({ side: THREE.DoubleSide });
+    const ab = attribute('aBlade', 'vec3'), a = A.element(instanceIndex), bb = Bv.element(instanceIndex);
+    const k = ab.z, th = bb.x.add(k.mul(2.1)), jitter = vec3(k.mul(1.7).add(th).cos(), 0.0, k.mul(1.3).add(th).sin()).mul(0.035).mul(wMul);
+    const H = a.w.mul(k.mul(0.17).add(0.83));
+    const sideD = vec3(th.cos(), 0.0, th.sin()), leanD = vec3(th.sin().negate(), 0.0, th.cos());
+    const wdir = normalize(vec3(rainU.wind.x, 0.0, rainU.wind.z).add(vec3(0.001, 0.0, 0.0)));
+    const bendDir = normalize(wdir.mul(bb.y).add(leanD.mul(0.35)).add(leanD.mul(bb.z.mul(2.0))));
+    const phi = bb.y.mul(0.7).add(0.35).add(k.mul(0.15)).add(bb.z.mul(1.35)).mul(ab.y).min(1.45);
+    const w = float(0.008).mul(wMul).mul(oneMinus(smoothstep(0.55, 1.0, ab.y).mul(0.9)));
+    mat.positionNode = vec3(a.x, a.y, a.z).add(jitter).add(sideD.mul(ab.x.mul(w)))
+      .add(vec3(0.0, 1.0, 0.0).mul(H.mul(ab.y).mul(phi.mul(0.5).cos()))).add(bendDir.mul(H.mul(ab.y).mul(phi.mul(0.5).sin())));
+    mat.normalNode = normalize(cameraViewMatrix.mul(vec4(normalize(leanD.add(vec3(0.0, 0.8, 0.0))), 0.0)).xyz);
+    const vy = varying(ab.y), vdry = varying(bb.w.fract()), vk = varying(k);
+    const green = mix(vec3(0.035, 0.06, 0.02), vec3(0.15, 0.2, 0.065), vy), straw = mix(vec3(0.07, 0.06, 0.03), vec3(0.27, 0.23, 0.11), vy);
+    mat.colorNode = mix(green, straw, vdry).mul(vk.mul(0.12).add(0.88)).mul(vy.mul(0.65).add(0.35)).mul(mix(float(1.0), float(0.75), WET));
+    mat.roughnessNode = mix(float(0.85), float(0.38), WET);
+    mat.metalnessNode = float(0.0);
+    const mesh = new THREE.InstancedMesh(geo, mat, count); mesh.frustumCulled = false; mesh.castShadow = false; mesh.receiveShadow = false;
+    scene.add(mesh); return mesh;
+  }
+  const grassNear = grassLayer(0.15, 16, 1.0, 0.0, 0.01, 13.0, 16.0);
+  const grassMid = grassLayer(0.36, 36, 2.2, 13.0, 16.0, 28.0, 35.0);
   // Mid-distance layers: thin streaks scrolling on two cylinders around the camera (parallax); the fog fades them.
   function rainSheet(radius, speed, cols) {
     // Additive: no scene fog (it would ADD the fog colour behind the layer: a visible boundary 14 / 28 m from the camera);
@@ -1450,9 +1546,14 @@ try {
     while (pendingRupture.length) { const [o, f] = pendingRupture.shift(); rupture(o, f); }
   }
   function syncFracDebris() { for (const d of fracDebris) if (!d.frozen && !d.body.isSleeping()) { syncMesh(d); d.mesh.scale.setScalar(d.mesh.scale.x); } }
+  function setPhase9(on) {                                                          // C: grass and damage masks (Phase 9) vs v08
+    grassOn = on; grassNear.visible = grassMid.visible = on;
+    $('bStone').textContent = ''; $('bStone').append(on ? 'Grass and scars (v09)' : 'Grass and scars (v08)', Object.assign(document.createElement('kbd'), { textContent: 'C' }));
+    cmpEl.textContent = on ? 'After: grass and scars (v09)' : 'Before: bare ground (v08)'; cmpEl.classList.add('show');
+    clearTimeout(cmpTimer); cmpTimer = setTimeout(() => cmpEl.classList.remove('show'), 1800);
+  }
   function setFracture(on) {
     fracOn = on;
-    $('bStone').textContent = ''; $('bStone').append(on ? 'Fracture (v08)' : 'Fracture (v07)', Object.assign(document.createElement('kbd'), { textContent: 'C' }));
     cmpEl.textContent = on ? 'After: pre-fractured boulders (v08)' : 'Before: random chunks (v07)'; cmpEl.classList.add('show');
     clearTimeout(cmpTimer); cmpTimer = setTimeout(() => cmpEl.classList.remove('show'), 1800);
   }
@@ -1926,13 +2027,13 @@ try {
     cmpEl.textContent = on ? 'After: fog and rain (v07)' : 'Before: fog and rain (v06)'; cmpEl.classList.add('show');
     clearTimeout(cmpTimer); cmpTimer = setTimeout(() => cmpEl.classList.remove('show'), 1800);
   }
-  $('bStone').onclick = () => setFracture(!fracOn);
+  $('bStone').onclick = () => setPhase9(!grassOn);
   $('bPerf').onclick = togglePerf;
   $('sound').onclick = () => { const on = sfx.toggle(); $('sound').textContent = on ? 'Sound on' : 'Sound off'; $('sound').classList.toggle('on', on); };
   addEventListener('keydown', e => {
     if (e.target.tagName === 'INPUT') return;
     const k = e.key.toLowerCase();
-    if (k === 'b') { if (DEMO && (DEMO_MODE === 'colonnade' || DEMO_MODE === 'brazier')) toggleBraziers(); else release(); } else if (k === 'l') triggerStrike(); else if (k === 'r') reset(); else if (k === 't') strikeTemple(true); else if (k === 'c') setFracture(!fracOn); else if (k === 'h') setAtmosphere(!atmosphere); else if (k === 'o') slowMo = !slowMo; else if (k === 'j') setRealLightning(!realLightning); else if (k === 'f') setLivingFire(!livingFire); else if (k === 'k') setLightmaps(!lmOn); else if (k === 'd') setDensity(DENS > 1 ? 1 : 10); else if (k === 'p') togglePerf();
+    if (k === 'b') { if (DEMO && (DEMO_MODE === 'colonnade' || DEMO_MODE === 'brazier')) toggleBraziers(); else release(); } else if (k === 'l') triggerStrike(); else if (k === 'r') reset(); else if (k === 't') strikeTemple(true); else if (k === 'c') setPhase9(!grassOn); else if (k === 'x') setFracture(!fracOn); else if (k === 'h') setAtmosphere(!atmosphere); else if (k === 'o') slowMo = !slowMo; else if (k === 'j') setRealLightning(!realLightning); else if (k === 'f') setLivingFire(!livingFire); else if (k === 'k') setLightmaps(!lmOn); else if (k === 'd') setDensity(DENS > 1 ? 1 : 10); else if (k === 'p') togglePerf();
     else if (k === 'escape' && introT >= 0) endIntro();
   });
   const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
@@ -2106,7 +2207,9 @@ try {
       if (near && !fracDemoFlash) { fracDemoFlash = true; triggerStrike(); }               // lightning lights the impact in the night
       slowMo = near || (fracLast && simTime - fracLast.t < 0.6);
     }
-    WET.value = atmosphere ? Math.min(1, rainLevel / 0.6) : 0;                       // wet with the rain; dry in the v06 comparison
+    WET.value = atmosphere ? Math.min(1, rainLevel / 0.6) : 0;
+    updateTrample(dt);                                                               // Phase 9 grass
+    if (grassOn) for (const c of grassComputes) renderer.compute(c);                       // wet with the rain; dry in the v06 comparison
     if (atmosphere && DRIPS.length && Math.random() < dt * 40 * WET.value) for (let n = 1 + (Math.random() * 2 | 0); n > 0; n--) {   // ~40 drips/s
       const q = DRIPS[Math.random() * DRIPS.length | 0];
       drips.emit(q[0] + rand(-0.03, 0.03), q[1], q[2] + rand(-0.03, 0.03), 0, -0.2, 0, rand(0.6, 1.4), 0.012, 0.01, 0.55, 0.6, 0.7, 1); }   // unlit night mist is as dark as the land
@@ -2138,7 +2241,7 @@ try {
     }
   });
   window.__storm = { ok: true, pieces: pieces.length, get boulders() { return boulders.length; }, get chunks() { return chunks.length; },
-    get disturbed() { return pieces.filter(p => p.kind !== 'static' && p.mesh.position.distanceTo(p.p0) > 0.6).length; }, skip: () => endIntro(), strikeTemple: () => strikeTemple(), sfx, renderer, setDensity, setGranite, setGround, setLightmaps, setLivingFire, FIRE, braziers, LIGHT, embers, setRealLightning, strikeTemple, scorches, setAtmosphere, HFOG, RAINL, VF, setFracture, fracDebris, boulders, FRAC, spawnRock, get fracLast() { return fracLast; }, get slowMo() { return slowMo; }, set slowMo(v) { slowMo = v; }, get strike() { return strike; }, BU, get lmCool() { return LM_COOL.value; }, set lmCool(v) { LM_COOL.value = v; }, get lmWarm() { return LM_WARM.value; }, set lmWarm(v) { LM_WARM.value = v; }, toggleBraziers: () => toggleBraziers(), get demoDrift() { return demoDrift; }, set demoDrift(v) { demoDrift = v; }, get perf() { return window.__perf; }, introAt: t => { introT = t; }, release, camera, controls, dustBurst, flash: () => flash,
+    get disturbed() { return pieces.filter(p => p.kind !== 'static' && p.mesh.position.distanceTo(p.p0) > 0.6).length; }, skip: () => endIntro(), strikeTemple: () => strikeTemple(), sfx, renderer, setDensity, setGranite, setGround, setLightmaps, setLivingFire, FIRE, braziers, LIGHT, embers, setRealLightning, strikeTemple, scorches, setAtmosphere, HFOG, RAINL, VF, setFracture, fracDebris, boulders, FRAC, setPhase9, GRS, refreshGrassHeights, spawnRock, get fracLast() { return fracLast; }, get slowMo() { return slowMo; }, set slowMo(v) { slowMo = v; }, get strike() { return strike; }, BU, get lmCool() { return LM_COOL.value; }, set lmCool(v) { LM_COOL.value = v; }, get lmWarm() { return LM_WARM.value; }, set lmWarm(v) { LM_WARM.value = v; }, toggleBraziers: () => toggleBraziers(), get demoDrift() { return demoDrift; }, set demoDrift(v) { demoDrift = v; }, get perf() { return window.__perf; }, introAt: t => { introT = t; }, release, camera, controls, dustBurst, flash: () => flash,
     get bpos() { return boulders.map(b => b.mesh.position.toArray().map(v => +v.toFixed(1))).concat(['sim', +simTime.toFixed(1), 'chunks', chunks.length]); },
     get disturbedNames() { return pieces.filter(p => p.kind !== 'static' && p.mesh.position.distanceTo(p.p0) > 0.6).map(p => p.mesh.name + ':' + p.mesh.position.distanceTo(p.p0).toFixed(1)); } };
 } catch (err) {
