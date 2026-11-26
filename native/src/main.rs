@@ -4,6 +4,7 @@
 //! TEMPLE_EXIT_AFTER (seconds, prints a JSON summary).
 #![allow(unused_unsafe)]
 
+mod particles;
 mod physics;
 mod render;
 mod scene;
@@ -117,6 +118,9 @@ impl App {
             rocks.extend(g.physics.frac.iter().map(|f| (f.mesh, g.physics.frac_model(f), f.r, scene::Kind::Frag, !f.frozen && !g.physics.world.bodies[f.body].is_sleeping())));
             g.renderer.set_rocks(&rocks);
             g.renderer.set_damage(&g.physics.damage);
+            let fx = std::mem::take(&mut g.physics.effects);
+            let ph = &g.physics;
+            g.renderer.update_particles((cpu_ms / 1000.0).min(0.1) as f32, &fx, |x, z| ph.height_at(x, z));
             if g.physics.trample_dirty { g.renderer.set_trample(&g.physics.trample); g.physics.trample_dirty = false; }
         }
         let take_capture = self.capture.is_some() && self.start.elapsed().as_secs_f64() > self.capture_at;

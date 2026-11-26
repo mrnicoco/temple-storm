@@ -29,6 +29,8 @@ struct Frame {
     float4x4 invViewProj;   // sky rays
     float4 flame;           // x wind bend (v11 WIND_U)
     float4 rain;            // x level (0.8), y lightning flash
+    float4x4 view;
+    float4x4 proj;
 };
 
 struct ShadowPass { float4x4 vp; float4 lightPos; };
@@ -747,6 +749,86 @@ fragment float4 fs_ring(ROut in [[stage_in]]) {
     float pr = in.pr, r = length(float2(in.q.x, in.q.y * 2.0 - 1.0)), rr = pr * 0.85 + 0.1;
     float ring = smoothstep(0.09, 0.0, abs(r - rr)) * (1.0 - pr) + smoothstep(0.5, 0.0, r) * 0.25 * max(1.0 - pr * 2.0, 0.0);
     return float4(in.col * ring, 0.0);
+}
+
+
+// ================= particles (v11 GPUParticles) =================
+// A ring of particles per system on the GPU: A pos.xyz + age, B vel.xyz + life, C rgb + alpha, D size start, size end,
+// cooling rate. The CPU only stages new particles; one compute pass copies them into the ring, one moves everything
+// (gravity, drag, wind, ground). Drawn as camera-facing sprites (or velocity streaks), lit and blended, or additive.
+struct PParams { float gravity; float drag; float wind; float ground; float additive; float cool; float stretch; float falloff;
+                 float inner; float maxScreen; float groundFade; float dt; uint count; uint cursor; uint maxN; uint pad; };
+
+kernel void part_spawn(uint id [[thread_position_in_grid]], constant PParams& P [[buffer(0)]], const device float4* stage [[buffer(1)]],
+                       device float4* A [[buffer(2)]], device float4* B [[buffer(3)]], device float4* C [[buffer(4)]], device float4* D [[buffer(5)]]) {
+    if (id >= P.count) return;
+    uint dst = (id + P.cursor) % P.maxN;
+    A[dst] = stage[id * 4]; B[dst] = stage[id * 4 + 1]; C[dst] = stage[id * 4 + 2]; D[dst] = stage[id * 4 + 3];
+}
+static float groundH(float3 p, texture2d<float> fineH) {
+    constexpr sampler sc(filter::linear, address::clamp_to_edge);
+    return fineH.sample(sc, ((p.xz + 65.0) / (130.0 / 640.0) + 0.5) / 641.0, level(0)).x;
+}
+kernel void part_update(uint id [[thread_position_in_grid]], constant PParams& P [[buffer(0)]],
+                        device float4* A [[buffer(2)]], device float4* B [[buffer(3)]], texture2d<float> fineH [[texture(0)]]) {
+    if (id >= P.maxN) return;
+    float4 a = A[id], b = B[id];
+    if (a.w >= b.w) return;
+    float3 vel = b.xyz; vel.y -= P.gravity * P.dt;
+    vel = vel * exp(-P.drag * P.dt) + float3(WIND.x, 0.0, WIND.z) * P.wind * P.dt;
+    float3 pos = a.xyz + vel * P.dt;
+    if (P.ground > 0.5) { float h = groundH(pos, fineH); if (pos.y < h) { pos.y = h; vel.y *= -0.25; vel.x *= 0.5; vel.z *= 0.5; } }
+    A[id] = float4(pos, a.w + P.dt); B[id] = float4(vel, b.w);
+}
+
+struct POut { float4 pos [[position]]; float2 uv; float4 col; float viewZ; float temp; float gf; };
+vertex POut vs_part(uint vid [[vertex_id]], uint iid [[instance_id]], constant PParams& P [[buffer(0)]], constant Frame& F [[buffer(1)]],
+                    const device float4* A [[buffer(2)]], const device float4* B [[buffer(3)]], const device float4* C [[buffer(4)]], const device float4* D [[buffer(5)]],
+                    texture2d<float> fineH [[texture(0)]]) {
+    float4 a = A[iid], b = B[iid], c = C[iid], d = D[iid];
+    float t = saturate(a.w / max(b.w, 1e-4));
+    bool alive = a.w < b.w;
+    float4 vp = F.view * float4(a.xyz, 1.0);
+    float camDist = -vp.z;
+    float base = mix(d.x, d.y, t);
+    float2 q = float2((vid & 1) ? 0.5 : -0.5, (vid >> 1) ? 0.5 : -0.5);
+    float2 sc; float ang = 0.0;
+    if (P.stretch > 0.0) {                                              // velocity streaks: long along the on-screen velocity
+        float2 vv = (F.view * float4(b.xyz, 0.0)).xy;
+        ang = atan2(vv.y, vv.x) - M_PI_F / 2.0;
+        sc = float2(base, base + length(vv) * P.stretch);
+    } else sc = float2(min(base, camDist * P.maxScreen));               // capped on screen: no full-screen puff at the lens
+    if (!alive) sc = 0.0;
+    float2 o = q * sc; o = float2(o.x * cos(ang) - o.y * sin(ang), o.x * sin(ang) + o.y * cos(ang));
+    POut out; out.pos = F.proj * (vp + float4(o, 0.0, 0.0)); out.uv = q + 0.5; out.viewZ = camDist;
+    out.col = c; out.temp = P.cool > 0.5 ? pow(1.0 - t, max(d.z, 0.2)) : 1.0;
+    float op = c.w * smoothstep(0.0, 0.08, t) * (1.0 - smoothstep(0.55, 1.0, t)) * P.inner;
+    if (P.groundFade > 0.0) op *= smoothstep(0.0, base * P.groundFade, a.y - groundH(a.xyz, fineH));
+    out.col.w = op; out.gf = 0.0;
+    return out;
+}
+static float partShape(POut in, constant PParams& P) {
+    float r = length(in.uv - 0.5) * 2.0;
+    return in.col.w * pow(saturate(1.0 - r), P.falloff) * smoothstep(0.4, 2.0, in.viewZ);
+}
+fragment float4 fs_part_lit(POut in [[stage_in]], constant PParams& P [[buffer(0)]], constant Frame& F [[buffer(1)]]) {
+    float op = partShape(in, P);
+    float d = in.viewZ * F.fog.w;
+    float3 col = mix(F.fog.rgb, in.col.rgb * (1.0 + F.rain.y * 1.4), exp(-d * d));   // lit sprites take the fog, brighten in lightning
+    return float4(col, op);
+}
+fragment float4 fs_part_add(POut in [[stage_in]], constant PParams& P [[buffer(0)]], constant Frame& F [[buffer(1)]]) {
+    float op = partShape(in, P);
+    float d = in.viewZ * F.fog.w; op *= exp(-d * d);
+    float3 col = in.col.rgb;
+    if (P.cool > 0.5) {                                                 // sparks cool down, each at its own rate
+        float tp = in.temp;
+        float3 c = mix(float3(0.0), float3(0.6, 0.08, 0.01) * 0.6, smoothstep(0.0, 0.3, tp));
+        c = mix(c, float3(1.0, 0.4, 0.06) * 1.2, smoothstep(0.3, 0.65, tp));
+        c = mix(c, float3(1.0, 0.8, 0.45) * 2.2, smoothstep(0.65, 1.0, tp));
+        col = c * in.col.x; op *= smoothstep(0.02, 0.2, tp);
+    }
+    return float4(col * op, 0.0);
 }
 
 // ================= bloom (v11: three.js BloomNode, strength 0.55, radius 0.6, threshold 0.9) =================

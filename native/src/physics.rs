@@ -74,6 +74,8 @@ pub struct Physics {
     pub damage: Vec<[f32; 4]>,      // scars on the temple: centre, radius (v11 DMG, at most 96)
     dmg_next: usize,
     pub ruptures: usize,
+    /// Effects for the particles: (position, size, kind) — 0 rupture of a whole boulder, 1 of a fragment, 2 chip on the temple.
+    pub effects: Vec<(Vec3, f32, u8, f32)>,
 }
 
 fn pose(t: Vec3, q: Quat) -> Pose { Pose::from_parts(t, q) }
@@ -102,7 +104,7 @@ impl Physics {
         }).collect();
         let mut ph = Physics { world: PhysicsWorld::new(), grid, fine, templates, boulders: Vec::new(), loose: Vec::new(), rng: Rng(0x2545F4914F6CDD1D),
             acc: 0.0, next_wave: 9.0, auto_waves: std::env::var("TEMPLE_NOWAVES").is_err(), lowered: 0, trample: vec![0; 256 * 256], trample_timer: 0.0, trample_dirty: false,
-            variants: load_variants(scene), frac: Vec::new(), events: Collector::default(), time: 0.0, temple_cols: Default::default(), damage: Vec::new(), dmg_next: 0, ruptures: 0 };
+            variants: load_variants(scene), frac: Vec::new(), events: Collector::default(), time: 0.0, temple_cols: Default::default(), damage: Vec::new(), dmg_next: 0, ruptures: 0, effects: Vec::new() };
         ph.build(scene);
         ph
     }
@@ -250,6 +252,7 @@ impl Physics {
                 born: self.time, prev_v: vel, last_chip: self.time, frozen: false });
         }
         self.ruptures += 1;
+        self.effects.push((hit, o.r * if o.level == 0 { 2.2 } else { 1.1 }, if o.level == 0 { 0 } else { 1 }, 0.0));
         // debris stays until Reset: beyond the cap, the oldest resting pieces become fixed
         let mut live = self.frac.iter().filter(|f| !f.frozen).count();
         for f in self.frac.iter_mut() {
@@ -283,6 +286,7 @@ impl Physics {
                     f.last_chip = self.time;
                     let r = 0.1f32.max((ratio / 40.0).clamp(0.25, 1.0) * (f.r * 0.35).clamp(0.12, 0.5));
                     self.add_damage(p, r);
+                    self.effects.push((p, r, 2, ratio));
                 }
             } }
             let f = &self.frac[fi];

@@ -153,3 +153,13 @@ Ported from v11 Phase 7: 9,000 near drops (34 × 22 m box following the camera) 
 **Difference with v11.** The surface under a drop is the fine relief (641², 20 cm) instead of the physics grid (161², 81 cm): splashes sit on the rendered ground rather than slightly above or below it.
 
 **Cost** (GPU ms with / without rain): rain shot 9.2 / 7.5, brazier 12.5 / 10.6, wide 12.9 / 11.5, field 9.0 / 8.6. Key `N` toggles the rain, `TEMPLE_NORAIN=1` starts without it.
+
+## 12.5b2 Particles: sparks, smoke, steam, drips, mist, dust, gravel
+
+Port of v11 `GPUParticles`: per system a ring on the GPU (position + age, velocity + life, colour + alpha, sizes + cooling rate); the CPU stages new particles, one compute pass copies them into the ring, one moves all of them (gravity, drag, wind, bounce on the fine relief). Drawn as camera-facing sprites capped on screen near the lens, or as velocity streaks (sparks, drips); lit systems alpha-blended with the fog, additive ones faded by it; sparks cool along a blackbody ramp, each at its own rate.
+
+Systems and emitters as v11 (particle density 10): sparks from the coal bed (a few climb high; a sheaf at each flare), dark smoke above the flames, steam where the rain meets the coals, ~40 drips/s from the 143 points of `drips.json`, mist banks (45 at start, one every 0.9 s), and at each impact a dust burst, gravel, and fresh chips (ruptures: 60 / 20; chips on the temple: by force). The physics now reports ruptures and chips as effects.
+
+**Not ported:** soft particles (depth fade against the scene; v11 used it on smoke and mist). The v04 particle flames and the v06 splashes are not used by v11 and were left out.
+
+**Cost.** Brazier shot 12.5 → 15.7 ms, wide 12.9 → 16.5 ms (2560×1440): mostly the mist banks, 16-32 m sprites that cover the screen several times over (alpha blending at full resolution). To revisit: half-resolution transparency, or mist folded into the volumetric fog (12.5c). Wave shot with 5 ruptures: 9.2 ms, physics 0.37 ms average.

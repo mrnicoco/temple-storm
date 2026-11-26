@@ -8,6 +8,7 @@ use objc2::runtime::ProtocolObject;
 use objc2_foundation::{NSString, NSURL};
 use objc2_metal::*;
 
+use crate::particles::{self, PParams, System, DRIPS, DUST, EMBERS, GRAVEL, MIST, SMOKE};
 use crate::scene::{Kind, Scene};
 
 type Dev = ProtocolObject<dyn MTLDevice>;
@@ -19,8 +20,11 @@ type Buf = Retained<ProtocolObject<dyn MTLBuffer>>;
 struct Frame {
     view_proj: Mat4, cam_pos: Vec4, lm_k: [Vec4; 6], lmu: Vec4, lm_gain: Vec4, braz_tint: Vec4, hemi_sky: Vec4, hemi_ground: Vec4, fog: Vec4, occ: Vec4,
     brz_pos: [Vec4; 2], brz_shadow: [Vec4; 2], brz_col: [Vec4; 2], bowl_src: [Vec4; 2], bowl_lip: [Vec4; 2], moon_dir: Vec4, moon_col: Vec4, moon_vp: Mat4, face_vp: [Mat4; 12],
-    inv_view_proj: Mat4, flame: Vec4, rain: Vec4,
+    inv_view_proj: Mat4, flame: Vec4, rain: Vec4, view: Mat4, proj: Mat4,
 }
+
+/// GPU side of a particle system: staging (shared) and the ring (private).
+struct PartGpu { stage: Buf, a: Buf, b: Buf, c: Buf, d: Buf }
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -133,6 +137,13 @@ pub struct Renderer {
     rain_near: Buf,
     rain_far: Buf,
     pub rain_on: bool,
+    pub parts: Vec<System>,
+    part_gpu: Vec<PartGpu>,
+    part_k: [Retained<ProtocolObject<dyn MTLComputePipelineState>>; 2],
+    part_pso: [Retained<ProtocolObject<dyn MTLRenderPipelineState>>; 2],   // lit (alpha blended), additive
+    drips: Vec<Vec3>,
+    mist_timer: f32,
+    bursts: [bool; 2],
     last_time: f32,
     frame_no: u64,
     hdr: Option<Tex>,
@@ -328,6 +339,30 @@ impl Renderer {
         let mut seeds = |n: usize, b: f32, h: f32| -> Buf { let v: Vec<[f32; 4]> = (0..n).map(|_| [srng.next() * b, srng.next() * h, srng.next() * b, 0.7 + srng.next() * 0.6]).collect(); buffer(dev, &v) };
         let rain_near = seeds(9000, 34.0, 22.0);
         let rain_far = seeds(14000, 140.0, 30.0);
+        let parts = particles::systems();
+        let part_gpu = parts.iter().map(|sy| unsafe {
+            let n = sy.p.max_n as usize * 16;
+            let mk = |len: usize, mode| dev.newBufferWithLength_options(len, mode).expect("particles");
+            PartGpu { stage: mk(sy.stage_max * 64, MTLResourceOptions::StorageModeShared), a: mk(n, MTLResourceOptions::StorageModePrivate),
+                b: mk(n, MTLResourceOptions::StorageModePrivate), c: mk(n, MTLResourceOptions::StorageModePrivate), d: mk(n, MTLResourceOptions::StorageModePrivate) }
+        }).collect::<Vec<_>>();
+        let pk = |n: &str| unsafe { dev.newComputePipelineStateWithFunction_error(&func(n)) }.expect("particle kernel");
+        let part_k = [pk("part_spawn"), pk("part_update")];
+        let lit_pso = unsafe {
+            let d = MTLRenderPipelineDescriptor::new();
+            d.setVertexFunction(Some(&func("vs_part")));
+            d.setFragmentFunction(Some(&func("fs_part_lit")));
+            let ca = d.colorAttachments().objectAtIndexedSubscript(0);
+            ca.setPixelFormat(HDR_FMT);
+            ca.setBlendingEnabled(true);
+            ca.setRgbBlendOperation(MTLBlendOperation::Add); ca.setSourceRGBBlendFactor(MTLBlendFactor::SourceAlpha); ca.setDestinationRGBBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
+            ca.setAlphaBlendOperation(MTLBlendOperation::Add); ca.setSourceAlphaBlendFactor(MTLBlendFactor::Zero); ca.setDestinationAlphaBlendFactor(MTLBlendFactor::One);
+            d.setDepthAttachmentPixelFormat(MTLPixelFormat::Depth32Float);
+            dev.newRenderPipelineStateWithDescriptor_error(&d).expect("particle pipeline")
+        };
+        let part_pso = [lit_pso, additive("vs_part", "fs_part_add")];
+        let dj: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(format!("{assets}/drips.json")).expect("drips.json")).expect("json");
+        let drips: Vec<Vec3> = dj["points"].as_array().unwrap().iter().map(|q| Vec3::new(q[0].as_f64().unwrap() as f32, q[1].as_f64().unwrap() as f32, q[2].as_f64().unwrap() as f32)).collect();
         let ds = |cmp: MTLCompareFunction| unsafe { let d = MTLDepthStencilDescriptor::new(); d.setDepthCompareFunction(cmp); d.setDepthWriteEnabled(false); dev.newDepthStencilStateWithDescriptor(&d).expect("depth state") };
         let sky_depth_state = ds(MTLCompareFunction::Always);
         let flame_depth_state = ds(MTLCompareFunction::Greater);
@@ -403,7 +438,7 @@ impl Renderer {
             moon_vp: ortho(-42.0, 42.0, -42.0, 42.0, 1.0, 180.0) * look_at(Vec3::new(-42.0, 52.0, 22.0), Vec3::ZERO, Vec3::Y),
             face_vp: [Mat4::IDENTITY; 12],
             inv_view_proj: Mat4::IDENTITY, flame: Vec4::new(1.125, 0.0, 0.0, 0.0),   // v11 WIND_U = wind.x * 0.25
-            rain: Vec4::new(RAIN_LEVEL, 0.0, 0.0, 0.0),
+            rain: Vec4::new(RAIN_LEVEL, 0.0, 0.0, 0.0), view: Mat4::IDENTITY, proj: Mat4::IDENTITY,
         };
         let mut frame = frame;
         frame.occ.z = match std::env::var("TEMPLE_DEBUG").as_deref() { Ok("shadow") => 1.0, Ok("bowl") => 2.0, Ok("moon") => 3.0, Ok("nan") => 4.0, _ => 0.0 };
@@ -412,7 +447,7 @@ impl Renderer {
         let stats = format!("{{\"meshes\":{},\"vertices\":{},\"triangles\":{},\"temple\":{},\"loose\":{},\"terrain\":{},\"cliffs\":{},\"braziers\":{},\"coals\":{}}}",
             scene.meshes.len(), scene.vertices.len(), scene.indices.len() / 3, counts[0], counts[1], counts[2], counts[3], counts[4], counts[5]);
         Renderer { device, scene_pso, tone_pso, tone_pso_capture, depth_state, s_rep, s_clamp, vb, ib, draws, textures, shadow_pso, moon_pso, shadow_depth_state, brz_shadow, moon_shadow, brz_static, moon_static, live_dynamic: false, damage: Damage { n: 0, pad: [0; 3], pts: [Vec4::ZERO; 96] }, local_centers: scene.meshes.iter().map(|m| m.local_center).collect(), radii: scene.meshes.iter().map(|m| m.radius).collect(), dyn_rocks: Vec::new(), rest_sig: 0, rest_frame: 0, trample, moon_dirty: true, brz_dirty: true, casters, fires, rng: Rng(0x9E3779B97F4A7C15),
-            sky_pso, flame_pso, sky_depth_state, flame_depth_state, flipbook, flames: Vec::new(), bloom_k, bloom: Vec::new(), rain_pso, rain_near, rain_far, rain_on: std::env::var("TEMPLE_NORAIN").is_err(),
+            sky_pso, flame_pso, sky_depth_state, flame_depth_state, flipbook, flames: Vec::new(), bloom_k, bloom: Vec::new(), rain_pso, rain_near, rain_far, rain_on: std::env::var("TEMPLE_NORAIN").is_err(), parts, part_gpu, part_k, part_pso, drips, mist_timer: -1.0, bursts: [false; 2],
             grass_pso, grass_fill, grass, blade_vb, blade_ib, fine_h, grass_on: std::env::var("TEMPLE_NOGRASS").is_err(), last_time: 0.0, frame_no: 0, hdr: None, depth: None, size: (0, 0), frame, exposure: 1.3, stats }
     }
 
@@ -431,7 +466,7 @@ impl Renderer {
         for i in 0..2 {
             let r1 = self.rng.next(); let r2 = self.rng.next();
             let b = &mut self.fires[i];
-            if r1 < dt * 0.9 { b.flare_target = 0.25 + r2 * 0.25; b.flare_t = Some(0.0); }
+            if r1 < dt * 0.9 { b.flare_target = 0.25 + r2 * 0.25; b.flare_t = Some(0.0); self.bursts[i] = true; }
             if let Some(ft) = b.flare_t {
                 let ft = ft + dt;
                 b.flare = if ft < 0.07 { b.flare_target * ft / 0.07 } else { b.flare_target * (-(ft - 0.07) / 0.45).exp() };
@@ -622,6 +657,115 @@ impl Renderer {
         }
     }
 
+    /// v11 emitters: sparks, smoke and steam from the braziers, drips from the beams, mist banks, and the impacts.
+    pub fn update_particles(&mut self, dt: f32, effects: &[(Vec3, f32, u8, f32)], height_at: impl Fn(f32, f32) -> f32) {
+        let mut r = Rng(self.rng.0 ^ 0x9E37); self.rng.next();
+        let mut rand = |a: f32, b: f32| a + (b - a) * r.next();
+        let wind = Vec3::new(4.5, 0.0, 2.2);
+        for i in 0..2 {
+            let f = &self.fires[i]; let bp = f.base + Vec3::new(0.0, 1.38, 0.0); let flare = f.flare;
+            let li = if f.base.x < 0.0 { 0 } else { 1 };
+            let mut spark = |sys: &mut System, rand: &mut dyn FnMut(f32, f32) -> f32, boost: f32| {
+                let rr = 0.42 * rand(0.0, 1.0).sqrt(); let a = rand(0.0, 6.283); let high = rand(0.0, 1.0) < 0.04 + boost * 0.08;
+                sys.emit(bp + Vec3::new(a.cos() * rr, -0.02, a.sin() * rr), Vec3::new(rand(-0.35, 0.35), if high { rand(2.2, 3.2) } else { rand(0.5, 1.4) }, rand(-0.35, 0.35)),
+                    if high { rand(1.2, 2.0) } else { rand(0.4, 1.0) }, 0.008, 0.004, [1.0; 4], 0.0, if high { rand(0.4, 0.8) } else { rand(1.2, 3.0) });
+            };
+            if rand(0.0, 1.0) < dt * 6.0 { spark(&mut self.parts[EMBERS], &mut rand, 0.0); }
+            if std::mem::take(&mut self.bursts[li]) { for _ in 0..8 { spark(&mut self.parts[EMBERS], &mut rand, 1.0); } }
+            if rand(0.0, 1.0) < dt * 7.0 {                                       // dark smoke, warm from the fire below
+                let k = rand(0.8, 1.2);
+                self.parts[SMOKE].emit(bp + Vec3::new(rand(-0.15, 0.15), 1.5 + flare * 0.3, rand(-0.15, 0.15)), Vec3::new(rand(-0.1, 0.1), rand(0.4, 0.8), rand(-0.1, 0.1)),
+                    rand(4.0, 6.5), 0.35 * k, 2.0 * k, [0.11, 0.08, 0.06, 0.32], 0.0, 0.0);
+            }
+            if rand(0.0, 1.0) < dt * 10.0 * RAIN_LEVEL {                         // steam where the rain meets the coals
+                self.parts[SMOKE].emit(bp + Vec3::new(rand(-0.4, 0.4), 0.05, rand(-0.4, 0.4)), Vec3::new(0.0, rand(1.2, 2.2), 0.0), rand(0.8, 1.5), 0.12, 0.55, [0.55, 0.55, 0.58, 0.22], 0.0, 0.0);
+            }
+        }
+        if !self.drips.is_empty() && rand(0.0, 1.0) < dt * 40.0 {               // ~40 drips per second
+            for _ in 0..(1 + (rand(0.0, 2.0) as usize)) {
+                let q = self.drips[(rand(0.0, 1.0) * self.drips.len() as f32) as usize % self.drips.len()];
+                self.parts[DRIPS].emit(q + Vec3::new(rand(-0.03, 0.03), 0.0, rand(-0.03, 0.03)), Vec3::new(0.0, -0.2, 0.0), rand(0.6, 1.4), 0.012, 0.01, [0.55, 0.6, 0.7, 1.0], 0.0, 0.0);
+            }
+        }
+        let mut mist = |sys: &mut System, rand: &mut dyn FnMut(f32, f32) -> f32, initial: bool| {
+            let a = rand(0.0, 6.283); let d = rand(4.0, 42.0); let (x, z) = (a.cos() * d, a.sin() * d);
+            let life = rand(28.0, 55.0); let k = rand(0.8, 1.1);
+            sys.emit(Vec3::new(x, height_at(x, z) + rand(0.6, 2.6), z), wind * 0.12, life, rand(16.0, 22.0), rand(24.0, 32.0), [0.30 * k, 0.33 * k, 0.40 * k, rand(0.05, 0.1)],
+                if initial { life * rand(0.1, 0.7) } else { 0.0 }, 0.0);
+        };
+        if self.mist_timer < 0.0 { for _ in 0..45 { mist(&mut self.parts[MIST], &mut rand, true); } self.mist_timer = 0.9; }
+        self.mist_timer -= dt; if self.mist_timer <= 0.0 { mist(&mut self.parts[MIST], &mut rand, false); self.mist_timer = 0.9; }
+        // impacts (v11 rupture, chip, dustBurst; particle density 10)
+        const DUST_COL: [f32; 3] = [0.08, 0.078, 0.08];
+        for &(p, sz, kind, ratio) in effects {
+            let s = if kind == 2 { sz * 2.5 } else { sz };
+            let big = kind < 2;
+            let nb = (25.0 + 45.0 * s).clamp(10.0, if big { 220.0 } else { 120.0 }); let n = (nb * 3.0) as usize;
+            for _ in 0..n {
+                let a = rand(0.0, 6.283); let sp = rand(0.8, 3.5) * s.sqrt(); let k = rand(0.7, 1.1);
+                self.parts[DUST].emit(p + Vec3::new(rand(-0.6, 0.6) * s, rand(0.0, 0.5), rand(-0.6, 0.6) * s), Vec3::new(a.cos() * sp, rand(0.4, 2.2) * s.sqrt(), a.sin() * sp),
+                    rand(2.2, 4.8), rand(0.8, 1.6) * s.sqrt() * 0.7, rand(3.5, 7.0) * s.sqrt() * 0.7, [DUST_COL[0] * k, DUST_COL[1] * k, DUST_COL[2] * k, rand(0.18, 0.32) * 0.5], 0.0, 0.0);
+            }
+            for _ in 0..(nb * 0.6 * 10.0) as usize {
+                let a = rand(0.0, 6.283); let sp = rand(1.0, 5.0) * s.sqrt(); let k = rand(0.5, 1.0);
+                self.parts[GRAVEL].emit(p + Vec3::new(0.0, 0.3, 0.0), Vec3::new(a.cos() * sp, rand(2.5, 7.0) * s.sqrt(), a.sin() * sp), rand(1.2, 2.4),
+                    rand(0.07, 0.16) * 0.7, rand(0.05, 0.12) * 0.7, [0.08 * k, 0.075 * k, 0.07 * k, 1.0], 0.0, 0.0);
+            }
+            // fresh chips thrown from the impact (rupture: 60 / 20; chip: by force)
+            let chips = match kind { 0 => 60, 1 => 20, _ => ratio.clamp(6.0, 40.0).round() as usize };
+            for _ in 0..chips {
+                let v = Vec3::new(rand(-1.0, 1.0), rand(0.1, 1.2), rand(-1.0, 1.0)).normalize() * rand(2.0, 7.0); let k = rand(0.85, 1.1);
+                self.parts[GRAVEL].emit(p, v, rand(1.2, 2.6), rand(0.025, 0.07), rand(0.02, 0.05), [0.48 * k, 0.45 * k, 0.41 * k, 1.0], 0.0, 0.0);
+            }
+        }
+    }
+
+    fn encode_particles_sim(&mut self, cb: &ProtocolObject<dyn MTLCommandBuffer>, dt: f32) {
+        unsafe {
+            let e = cb.computeCommandEncoder().unwrap();
+            e.setTexture_atIndex(Some(&self.fine_h), 0);
+            for (sy, g) in self.parts.iter_mut().zip(&self.part_gpu) {
+                let n = sy.staged.len();
+                sy.p.dt = dt; sy.p.count = n as u32;
+                if n > 0 {
+                    std::ptr::copy_nonoverlapping(sy.staged.as_ptr() as *const u8, g.stage.contents().as_ptr() as *mut u8, n * 64);
+                    e.setComputePipelineState(&self.part_k[0]);
+                    e.setBytes_length_atIndex(NonNull::from(&sy.p).cast(), std::mem::size_of::<PParams>(), 0);
+                    e.setBuffer_offset_atIndex(Some(&g.stage), 0, 1);
+                    for (k, b) in [&g.a, &g.b, &g.c, &g.d].iter().enumerate() { e.setBuffer_offset_atIndex(Some(*b), 0, 2 + k); }
+                    e.dispatchThreads_threadsPerThreadgroup(MTLSize { width: n, height: 1, depth: 1 }, MTLSize { width: 64, height: 1, depth: 1 });
+                    sy.p.cursor = (sy.p.cursor + n as u32) % sy.p.max_n;
+                    sy.staged.clear();
+                }
+                e.setComputePipelineState(&self.part_k[1]);
+                e.setBytes_length_atIndex(NonNull::from(&sy.p).cast(), std::mem::size_of::<PParams>(), 0);
+                e.setBuffer_offset_atIndex(Some(&g.a), 0, 2); e.setBuffer_offset_atIndex(Some(&g.b), 0, 3);
+                e.dispatchThreads_threadsPerThreadgroup(MTLSize { width: sy.p.max_n as usize, height: 1, depth: 1 }, MTLSize { width: 256, height: 1, depth: 1 });
+            }
+            e.endEncoding();
+        }
+    }
+
+    fn encode_particles_draw(&self, e: &ProtocolObject<dyn MTLRenderCommandEncoder>) {
+        unsafe {
+            e.setDepthStencilState(Some(&self.flame_depth_state));
+            e.setCullMode(MTLCullMode::None);
+            e.setVertexBytes_length_atIndex(NonNull::from(&self.frame).cast(), std::mem::size_of::<Frame>(), 1);
+            e.setFragmentBytes_length_atIndex(NonNull::from(&self.frame).cast(), std::mem::size_of::<Frame>(), 1);
+            e.setVertexTexture_atIndex(Some(&self.fine_h), 0);
+            for additive in [false, true] {
+                e.setRenderPipelineState(&self.part_pso[additive as usize]);
+                for (sy, g) in self.parts.iter().zip(&self.part_gpu) {
+                    if (sy.p.additive > 0.5) != additive { continue; }
+                    e.setVertexBytes_length_atIndex(NonNull::from(&sy.p).cast(), std::mem::size_of::<PParams>(), 0);
+                    e.setFragmentBytes_length_atIndex(NonNull::from(&sy.p).cast(), std::mem::size_of::<PParams>(), 0);
+                    for (k, b) in [&g.a, &g.b, &g.c, &g.d].iter().enumerate() { e.setVertexBuffer_offset_atIndex(Some(*b), 0, 2 + k); }
+                    e.drawPrimitives_vertexStart_vertexCount_instanceCount(MTLPrimitiveType::TriangleStrip, 0, 4, sy.p.max_n as usize);
+                }
+            }
+        }
+    }
+
     /// Tufts drawn in the last completed frame, per layer.
     pub fn grass_counts(&self) -> Vec<u32> {
         self.grass.iter().map(|g| unsafe { *(g.args.contents().as_ptr() as *const u32).add(1) }).collect()
@@ -636,6 +780,7 @@ impl Renderer {
         let view = look_at(cam.pos, cam.target, Vec3::Y);
         self.frame.view_proj = proj * view;
         self.frame.inv_view_proj = (proj * view).inverse();
+        self.frame.view = view; self.frame.proj = proj;
         self.frame.cam_pos = cam.pos.extend(time);
         let dt = (time - self.last_time).clamp(0.0, 0.1);
         self.last_time = time;
@@ -643,6 +788,7 @@ impl Renderer {
         self.encode_shadows(cb);
         self.frame_no += 1;
         if self.grass_on { self.encode_grass_fill(cb); }
+        self.encode_particles_sim(cb, dt);
         let hdr = self.hdr.as_ref().unwrap();
         let depth = self.depth.as_ref().unwrap();
         unsafe {
@@ -731,6 +877,7 @@ impl Renderer {
                     e.drawPrimitives_vertexStart_vertexCount_instanceCount(MTLPrimitiveType::TriangleStrip, 0, 4, 9000);
                 }
             }
+            self.encode_particles_draw(&e);
             e.endEncoding();
             self.encode_bloom(cb, hdr);
 
