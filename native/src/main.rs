@@ -175,11 +175,13 @@ impl ApplicationHandler for App {
         let t0 = Instant::now();
         let mut sc = scene::load(&format!("{assets}/storm_ruins_raw.glb")).expect("scene");
         scene::load_into(&mut sc, &format!("{assets}/boulders_frac_raw.glb"), Some(scene::Kind::Frag)).expect("fractured boulders");
-        let mut renderer = Renderer::new(device, &queue, &sc, &assets);
         let tp = Instant::now();
         let physics = physics::Physics::new(&sc);
+        let phys_build = tp.elapsed().as_secs_f64() * 1000.0;
+        scene::add_land(&mut sc, |x, z| physics.height_at(x, z));
+        let mut renderer = Renderer::new(device, &queue, &sc, &assets);
         for l in &physics.loose { renderer.set_piece_model(l.mesh, physics.loose_model(l)); }
-        println!("{{\"physics_build_ms\":{:.0},\"loose\":{},\"lowered\":{}}}", tp.elapsed().as_secs_f64() * 1000.0, physics.loose.len(), physics.lowered);
+        println!("{{\"physics_build_ms\":{:.0},\"loose\":{},\"lowered\":{}}}", phys_build, physics.loose.len(), physics.lowered);
         self.load_ms = t0.elapsed().as_secs_f64() * 1000.0;
         println!("{}", renderer.stats);
         self.gpu = Some(Gpu { queue, layer, renderer, physics, scene: sc });

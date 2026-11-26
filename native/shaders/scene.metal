@@ -26,13 +26,15 @@ struct Frame {
     float4 moonCol;         // rgb * intensity
     float4x4 moonVP;
     float4x4 faceVP[12];    // brazier shadow cube faces (light * 6 + face)
+    float4x4 invViewProj;   // sky rays
+    float4 flame;           // x wind bend (v11 WIND_U)
 };
 
 struct ShadowPass { float4x4 vp; float4 lightPos; };
 
 struct Draw { float4x4 model; float4 ext; float4 tint; int kind; int pad0; int pad1; int pad2; };
 
-enum { K_TEMPLE = 0, K_LOOSE = 1, K_TERRAIN = 2, K_CLIFF = 3, K_BRONZE = 4, K_COALS = 5, K_ROCK = 6, K_FRAG = 7 };
+enum { K_TEMPLE = 0, K_LOOSE = 1, K_TERRAIN = 2, K_CLIFF = 3, K_BRONZE = 4, K_COALS = 5, K_ROCK = 6, K_FRAG = 7, K_LAND = 8 };
 
 struct Damage { int n; int pad0; int pad1; int pad2; float4 pts[96]; };   // scars on the temple (v11 DMG)
 
@@ -423,6 +425,11 @@ fragment float4 fs_scene(VOut in [[stage_in]], constant Frame& F [[buffer(1)]], 
         bowl = bowlVis(in.pw, F.bowlSrc[0], F.bowlLip[0]) * bowlVis(in.pw, F.bowlSrc[1], F.bowlLip[1]);
     } else if (D.kind == K_COALS) {
         s = coals(in, F);
+    } else if (D.kind == K_LAND) {                                // endless land (v11 Phase 10): grass-coloured slopes, rock when steep or high
+        float slope = 1.0 - normalize(in.nw).y, macro = noise3(float3(in.pw.x * 0.01, 0.0, in.pw.z * 0.01)) * 0.5 + 0.5;
+        float3 grassC = float3(0.238, 0.228, 0.152) * mix(0.7, 1.05, macro), rockC = float3(0.16, 0.155, 0.15);
+        s.albedo = mix(grassC, rockC, max(smoothstep(0.25, 0.55, slope), smoothstep(60.0, 160.0, in.pw.y))) * mix(1.0, 0.75, F.lmGain.w);
+        s.rough = 0.95; s.metal = 0.0; s.n = normalize(in.nw); s.emissive = 0.0;
     } else if (D.kind == K_ROCK || D.kind == K_FRAG) {
         s = limestone(in, F, D, T, sRep, sClamp);
         if (D.kind == K_FRAG) {                                    // broken faces: fresh, lighter limestone with a crystalline sparkle
@@ -439,6 +446,9 @@ fragment float4 fs_scene(VOut in [[stage_in]], constant Frame& F [[buffer(1)]], 
     }
     s.albedo *= bowl;                                              // v11: the bowl shade darkens the colour itself
     float3 Ng = normalize(in.nw), V = normalize(F.camPos.xyz - in.pw);
+    // three.js geometry roughness: the surface's curvature across the pixel widens the highlight (no sparkling pixels)
+    float3 dxy = abs(dfdx(Ng)) + abs(dfdy(Ng));
+    s.rough = min(max(s.rough, 0.0525) + max(max(dxy.x, dxy.y), dxy.z), 1.0);
     float3 c = s.albedo * baked + s.emissive;
     c += s.albedo * (1.0 - s.metal) * mix(F.hemiGround.rgb, F.hemiSky.rgb, s.n.y * 0.5 + 0.5) * M_1_PI_F;
     // braziers: inverse-square point lights with soft shadows (the bronze parts cast none, as in v11)
@@ -453,12 +463,14 @@ fragment float4 fs_scene(VOut in [[stage_in]], constant Frame& F [[buffer(1)]], 
     }
     // moon (hidden behind the clouds: faint, until lightning boosts it)
     c += directLight(s, s.n, V, F.moonDir.xyz, F.moonCol.rgb * moonShadow(in.pw, Ng, F, moonShadowMap));
-    if (F.occ.z > 0.5) {                                           // debug views (TEMPLE_DEBUG)
+    if (F.occ.z > 0.5 && F.occ.z < 3.5) {                          // debug views (TEMPLE_DEBUG)
         if (F.occ.z < 1.5) return float4(float3(pointShadow(0, in.pw, Ng, F, brzShadow, in.pos.xy)), 1.0) * 0.3;
         if (F.occ.z < 2.5) return float4(float3(bowl), 1.0) * 0.3;
         return float4(float3(moonShadow(in.pw, Ng, F, moonShadowMap)), 1.0) * 0.3;
     }
-    float d = distance(in.pw, F.camPos.xyz) * F.fog.w;
+    float dist = distance(in.pw, F.camPos.xyz);
+    if (D.kind == K_LAND) return float4(mix(c, F.fog.rgb, 1.0 - exp(-max(dist - 80.0, 0.0) * 0.0022)), 1.0);   // silhouettes in the storm
+    float d = dist * F.fog.w;
     return float4(mix(F.fog.rgb, c, exp(-d * d)), 1.0);
 }
 
@@ -562,6 +574,93 @@ fragment float4 fs_grass(GOut in [[stage_in]], constant Frame& F [[buffer(1)]]) 
     return float4(mix(F.fog.rgb, c, exp(-d * d)), 1.0);
 }
 
+
+// ================= sky dome (v11): night gradient, drifting storm clouds =================
+static float fbm4(float3 p) { float a = 0.0, w = 1.0; for (int i = 0; i < 4; i++) { a += w * noise3(p); p *= 2.0; w *= 0.5; } return a; }
+struct SkyOut { float4 pos [[position]]; float2 ndc; };
+vertex SkyOut vs_sky(uint vid [[vertex_id]]) {
+    float2 p = float2((vid << 1) & 2, vid & 2) * 2.0 - 1.0;
+    SkyOut o; o.pos = float4(p, 0.0, 1.0); o.ndc = p; return o;       // depth 0 = infinitely far (reverse Z)
+}
+fragment float4 fs_sky(SkyOut in [[stage_in]], constant Frame& F [[buffer(1)]]) {
+    float4 w = F.invViewProj * float4(in.ndc, 1.0, 1.0);
+    float3 d = normalize(w.xyz / w.w - F.camPos.xyz);
+    float3 col = mix(float3(0.0232, 0.0331, 0.0570), float3(0.0021, 0.0030, 0.0052), smoothstep(0.0, 0.55, d.y));   // #2a3444 -> #070a10
+    float2 p = d.xz / (max(d.y, 0.0) + 0.14);
+    float t = F.camPos.w; float2 drift = float2(t * 0.018, t * 0.009);
+    float c1 = fbm4(float3(p * 1.1 + drift, 0.0)) * 0.5 + 0.5;
+    float c2 = fbm4(float3(p * 2.7 - drift * 1.6 + c1 * 1.5, 3.7)) * 0.5 + 0.5;
+    float cloud = smoothstep(0.32, 0.8, c1 * 0.65 + c2 * 0.5);
+    float3 cloudCol = mix(float3(0.012, 0.015, 0.022), float3(0.07, 0.085, 0.115), c2);
+    col = mix(col, cloudCol, cloud * smoothstep(-0.05, 0.12, d.y));
+    return float4(mix(F.fog.rgb, col, smoothstep(-0.03, 0.2, d.y)), 1.0);
+}
+
+// ================= flames (v11 Phase 5.3): the Blender fire simulation as a looping flipbook, two billboards per brazier =================
+struct Flame { float4 pos; float4 size; float4 anim; };   // pos xyz; size w,h; anim: phase, speed, fire signal
+struct FOut { float4 pos [[position]]; float2 uv; float phase; float speed; float fl; };
+vertex FOut vs_flame(uint vid [[vertex_id]], uint iid [[instance_id]], constant Flame* fl [[buffer(0)]], constant Frame& F [[buffer(1)]]) {
+    Flame f = fl[iid];
+    float2 q = float2(vid & 1, vid >> 1);                           // triangle strip 0..3
+    float3 toCam = F.camPos.xyz - f.pos.xyz; float3 side = normalize(float3(toCam.z, 0.0, -toCam.x));   // turns about the vertical
+    float3 P = f.pos.xyz + side * (q.x - 0.5) * f.size.x + float3(0, 1, 0) * (q.y - 0.5) * f.size.y;
+    FOut o; o.pos = F.viewProj * float4(P, 1.0); o.uv = q; o.phase = f.anim.x; o.speed = f.anim.y; o.fl = f.anim.z; return o;
+}
+constant float4 FB = float4(8.0, 8.0, 64.0, 24.0);                 // cols, rows, frames, fps (fire_flipbook.json)
+fragment float4 fs_flame(FOut in [[stage_in]], constant Frame& F [[buffer(1)]], texture2d<float> fb [[texture(0)]]) {
+    constexpr sampler s(filter::linear, address::clamp_to_edge);
+    float hs = in.fl * 0.35 + 0.7;                                  // a flare stretches the flames
+    float y = in.uv.y / hs, x = in.uv.x - F.flame.x * y * y * 0.12;   // the wind bends the tips
+    if (y >= 1.0 || x <= 0.0 || x >= 1.0) discard_fragment();
+    float fr = F.camPos.w * FB.w * in.speed + in.phase, f0 = fmod(floor(fr), FB.z), f1 = fmod(f0 + 1.0, FB.z), w = fract(fr);
+    float2 t0 = float2((fmod(f0, FB.x) + saturate(x)) / FB.x, (floor(f0 / FB.x) + 1.0 - saturate(y)) / FB.y);
+    float2 t1 = float2((fmod(f1, FB.x) + saturate(x)) / FB.x, (floor(f1 / FB.x) + 1.0 - saturate(y)) / FB.y);
+    float2 sm = mix(fb.sample(s, t0).xy, fb.sample(s, t1).xy, w);
+    float inside = (y < 1.0 && x > 0.0 && x < 1.0) ? 1.0 : 0.0;
+    float tt = saturate((sm.x * 0.85 + sm.y * 0.25) * (in.fl * 0.4 + 0.65));   // blackbody ramp, golden core
+    float3 c = mix(float3(0.0), float3(0.35, 0.02, 0.0), smoothstep(0.0, 0.25, tt));
+    c = mix(c, float3(0.95, 0.25, 0.02), smoothstep(0.25, 0.5, tt));
+    c = mix(c, float3(1.0, 0.62, 0.12), smoothstep(0.5, 0.75, tt));
+    c = mix(c, float3(1.0, 0.82, 0.42), smoothstep(0.75, 1.0, tt));
+    return float4(max(c * 1.5 * inside, 0.0), 0.0);
+}
+
+// ================= bloom (v11: three.js BloomNode, strength 0.55, radius 0.6, threshold 0.9) =================
+kernel void bloom_prefilter(uint2 id [[thread_position_in_grid]], texture2d<float> src [[texture(0)]], texture2d<float, access::write> dst [[texture(1)]]) {
+    if (id.x >= dst.get_width() || id.y >= dst.get_height()) return;
+    // Four full-resolution pixels, each weighted 1 / (1 + luma) (Karis average): a single over-bright pixel (a specular
+    // sparkle) cannot make a glowing dot, and nothing can overflow the half-float blur.
+    uint2 p = id * 2; float3 acc = 0.0; float wsum = 0.0;
+    for (uint k = 0; k < 4; k++) {
+        float3 c = min(src.read(min(p + uint2(k & 1, k >> 1), uint2(src.get_width() - 1, src.get_height() - 1))).rgb, float3(64.0));
+        float l = dot(c, float3(0.299, 0.587, 0.114)), w = 1.0 / (1.0 + l);
+        acc += c * smoothstep(0.9, 0.91, l) * w; wsum += w;            // luminosity high-pass (threshold 0.9, smooth width 0.01)
+    }
+    dst.write(float4(acc / wsum, 1.0), id);
+}
+kernel void bloom_down(uint2 id [[thread_position_in_grid]], texture2d<float> src [[texture(0)]], texture2d<float, access::write> dst [[texture(1)]]) {
+    if (id.x >= dst.get_width() || id.y >= dst.get_height()) return;
+    constexpr sampler s(filter::linear, address::clamp_to_edge);
+    float2 ts = 1.0 / float2(src.get_width(), src.get_height());
+    float2 uv = (float2(id) + 0.5) / float2(dst.get_width(), dst.get_height());
+    float3 c = src.sample(s, uv).rgb * 0.5;                          // 13-tap downsample (Jimenez 2014)
+    c += (src.sample(s, uv + ts * float2(-1, -1)).rgb + src.sample(s, uv + ts * float2(1, -1)).rgb + src.sample(s, uv + ts * float2(-1, 1)).rgb + src.sample(s, uv + ts * float2(1, 1)).rgb) * 0.125;
+    c += (src.sample(s, uv + ts * float2(-2, 0)).rgb + src.sample(s, uv + ts * float2(2, 0)).rgb + src.sample(s, uv + ts * float2(0, -2)).rgb + src.sample(s, uv + ts * float2(0, 2)).rgb) * 0.0625;
+    c += (src.sample(s, uv + ts * float2(-2, -2)).rgb + src.sample(s, uv + ts * float2(2, -2)).rgb + src.sample(s, uv + ts * float2(-2, 2)).rgb + src.sample(s, uv + ts * float2(2, 2)).rgb) * 0.03125;
+    dst.write(float4(c, 1.0), id);
+}
+// dst = dst * w0 + tent(src) * w1: accumulates the blurred levels from the smallest up
+kernel void bloom_up(uint2 id [[thread_position_in_grid]], texture2d<float> src [[texture(0)]], texture2d<float, access::read_write> dst [[texture(1)]], constant float2& w [[buffer(0)]]) {
+    if (id.x >= dst.get_width() || id.y >= dst.get_height()) return;
+    constexpr sampler s(filter::linear, address::clamp_to_edge);
+    float2 ts = 1.0 / float2(src.get_width(), src.get_height());
+    float2 uv = (float2(id) + 0.5) / float2(dst.get_width(), dst.get_height());
+    float3 c = src.sample(s, uv).rgb * 4.0;
+    c += (src.sample(s, uv + ts * float2(-1, 0)).rgb + src.sample(s, uv + ts * float2(1, 0)).rgb + src.sample(s, uv + ts * float2(0, -1)).rgb + src.sample(s, uv + ts * float2(0, 1)).rgb) * 2.0;
+    c += src.sample(s, uv + ts * float2(-1, -1)).rgb + src.sample(s, uv + ts * float2(1, -1)).rgb + src.sample(s, uv + ts * float2(-1, 1)).rgb + src.sample(s, uv + ts * float2(1, 1)).rgb;
+    dst.write(float4(dst.read(id).rgb * w.x + c / 16.0 * w.y, 1.0), id);
+}
+
 // ---- tone mapping: three.js ACESFilmicToneMapping, then sRGB by the target format ----
 struct FsOut { float4 pos [[position]]; float2 uv; };
 vertex FsOut vs_full(uint vid [[vertex_id]]) {
@@ -569,11 +668,37 @@ vertex FsOut vs_full(uint vid [[vertex_id]]) {
     FsOut o; o.pos = float4(p * 2.0 - 1.0, 0.0, 1.0); o.uv = float2(p.x, 1.0 - p.y); return o;
 }
 static float3 rrtOdt(float3 v) { float3 a = v * (v + 0.0245786) - 0.000090537; float3 b = v * (0.983729 * v + 0.4329510) + 0.238081; return a / b; }
-fragment float4 fs_tonemap(FsOut in [[stage_in]], texture2d<float> hdr [[texture(0)]], constant float& exposure [[buffer(0)]]) {
-    constexpr sampler s(filter::nearest);
-    float3 c = hdr.sample(s, in.uv).rgb * (exposure / 0.6);
+static float3 toSRGB(float3 c) { return select(1.055 * pow(c, 1.0 / 2.4) - 0.055, c * 12.92, c <= 0.0031308); }
+static float3 acesTone(float3 c, float exposure) {
+    c *= exposure / 0.6;
     const float3x3 inM = float3x3(float3(0.59719, 0.07600, 0.02840), float3(0.35458, 0.90834, 0.13383), float3(0.04823, 0.01566, 0.83777));
     const float3x3 outM = float3x3(float3(1.60475, -0.10208, -0.00327), float3(-0.53108, 1.10813, -0.07276), float3(-0.07367, -0.00605, 1.07602));
-    c = saturate(outM * rrtOdt(inM * c));
-    return float4(c, 1.0);
+    return toSRGB(saturate(outM * rrtOdt(inM * c)));
+}
+struct Post { float exposure; float bloom; float aspect; float time; float debug; float pad0; float pad1; float pad2; };
+static bool badf(float3 v) { uint3 b = as_type<uint3>(v) & 0x7f800000u; return any(b == 0x7f800000u); }   // NaN or Inf, robust to fast math
+// Scene + bloom, ACES, then the v11 grade on the sRGB image: slight chromatic aberration, desaturation, cool tint, lifted
+// blue shadows, contrast, vignette, grain. The target is not sRGB: the grade's output is written as is.
+fragment float4 fs_tonemap(FsOut in [[stage_in]], texture2d<float> hdr [[texture(0)]], texture2d<float> bloomTex [[texture(1)]], constant Post& P [[buffer(0)]]) {
+    constexpr sampler s(filter::linear, address::clamp_to_edge);
+    float2 u = in.uv, c = u - 0.5, ca = c * float2(P.aspect, 1.0);
+    if (P.debug > 0.5) {
+        if (badf(hdr.sample(s, u).rgb)) return float4(1, 0, 1, 1);
+        if (badf(bloomTex.sample(s, u).rgb)) return float4(0, 1, 1, 1);
+        if (P.debug > 1.5 && dot(hdr.sample(s, u).rgb, float3(0.333)) > 20.0) return float4(1, 1, 0, 1);
+    }
+    float r2 = dot(ca, ca); float2 off = c * 0.0035 * r2;
+    float2 q0 = u - off, q2 = u + off;
+    float3 col = float3(acesTone(hdr.sample(s, q0).rgb + bloomTex.sample(s, q0).rgb * P.bloom, P.exposure).x,
+                        acesTone(hdr.sample(s, u).rgb + bloomTex.sample(s, u).rgb * P.bloom, P.exposure).y,
+                        acesTone(hdr.sample(s, q2).rgb + bloomTex.sample(s, q2).rgb * P.bloom, P.exposure).z);
+    float l = dot(col, float3(0.299, 0.587, 0.114));
+    col = mix(float3(l), col, 0.8);
+    col *= float3(0.97, 1.0, 1.05);
+    col += float3(0.0, 0.006, 0.018) * (1.0 - smoothstep(0.0, 0.4, l));
+    col = (col - 0.5) * 1.07 + 0.5;
+    col *= 1.0 - smoothstep(0.18, 0.95, r2) * 0.62;
+    float n = fract(sin(dot(u * 1371.3, float2(12.9898, 78.233)) + P.time * 3.17) * 43758.5453);
+    col += (n - 0.5) * 0.045;
+    return float4(saturate(col), 1.0);
 }

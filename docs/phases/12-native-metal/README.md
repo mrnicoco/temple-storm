@@ -133,3 +133,15 @@ Ported from v11 Phase 9: two layers of tufts of 3 blades (5 triangles each) on w
 **Measurement noise.** `TEMPLE_NOVSYNC=1` turns off vsync for benchmarks (with vsync the GPU lowers its clock when it has slack). During this step another application (an Electron app with its GPU process at ~33 % CPU) was running and the numbers moved by up to 30 % between runs; the figures below are indicative only and will be retaken on an idle machine at the end of the phase.
 
 **Measurements** (wave shot, 30 s of automatic waves): 14 ruptures, 121 pieces, 35 scars; physics 0.84 ms average, 3.1 ms worst frame (v11: 2.61 / 4.82 ms).
+
+## 12.5a Sky, endless land, flames, bloom, grade
+
+- **Sky dome** (v11): night gradient and two layers of drifting storm clouds (fractal noise), drawn first at infinite depth without writing depth; rays from the inverse view-projection.
+- **Endless land** (v11 Phase 10): the same construction (value-noise hills, ridged mountains from ~400 m, inner edge on the terrain's heights), built at load (74,529 vertices), grass-coloured slopes and rock, fading into the fog colour beyond 80 m.
+- **Flames** (v11 Phase 5.3): the Blender fire simulation flipbook (8 × 8 frames, 24 fps), two camera-facing billboards per brazier half a loop apart, stretched by flares and bent by the wind, blackbody ramp with a golden core, additive.
+- **Bloom** (v11: three.js BloomNode 0.55 / 0.6 / 0.9): high-pass at half resolution, four 13-tap downsamples, tent upsamples accumulated with the v11 level factors, in compute.
+- **Tone mapping and grade**: ACES then the v11 grade on the sRGB image (chromatic aberration, desaturation, cool tint, lifted blue shadows, contrast, vignette, grain). The output is no longer an sRGB format: the grade writes sRGB values itself, as v11.
+
+**Investigation: black squares above the flames.** A square of NaN/Inf appeared over each brazier, even with flames and bloom off in the composite. A debug view (`TEMPLE_DEBUG=nan`, NaN/Inf tested on the bits so fast math cannot remove the test) showed the HDR image clean and the bloom texture infinite: a GGX highlight reaching the half-float ceiling (65,504) overflowed the blur's sums. Compiling without fast math hid it but cost 7× the GPU time (80 ms). Fix: the high-pass now reads four full-resolution pixels each weighted 1/(1 + luma) (Karis average) with a clamp; this also removed two glowing dots that single sparkling pixels made through the bloom. Also added three.js's geometry roughness (curvature across the pixel widens the highlight).
+
+**Measurements** (2560×1440, vsync; an Electron app and Logitech's agent were using CPU and GPU): rain 9.5 ms, brazier 10.8, wide 11.8, stone 10.8, low 9.0, field 8.9, plaza 7.0, wave 8.0 ms GPU; 83-120 FPS.

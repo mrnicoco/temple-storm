@@ -19,7 +19,16 @@ type Buf = Retained<ProtocolObject<dyn MTLBuffer>>;
 struct Frame {
     view_proj: Mat4, cam_pos: Vec4, lm_k: [Vec4; 6], lmu: Vec4, lm_gain: Vec4, braz_tint: Vec4, hemi_sky: Vec4, hemi_ground: Vec4, fog: Vec4, occ: Vec4,
     brz_pos: [Vec4; 2], brz_shadow: [Vec4; 2], brz_col: [Vec4; 2], bowl_src: [Vec4; 2], bowl_lip: [Vec4; 2], moon_dir: Vec4, moon_col: Vec4, moon_vp: Mat4, face_vp: [Mat4; 12],
+    inv_view_proj: Mat4, flame: Vec4,
 }
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct FlameInst { pos: Vec4, size: Vec4, anim: Vec4 }
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Post { exposure: f32, bloom: f32, aspect: f32, time: f32, debug: f32, pad: [f32; 3] }
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -108,6 +117,14 @@ pub struct Renderer {
     blade_ib: Buf,
     fine_h: Tex,
     pub grass_on: bool,
+    sky_pso: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    flame_pso: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    sky_depth_state: Retained<ProtocolObject<dyn MTLDepthStencilState>>,
+    flame_depth_state: Retained<ProtocolObject<dyn MTLDepthStencilState>>,
+    flipbook: Tex,
+    flames: Vec<FlameInst>,
+    bloom_k: [Retained<ProtocolObject<dyn MTLComputePipelineState>>; 3],
+    bloom: Vec<Tex>,
     last_time: f32,
     frame_no: u64,
     hdr: Option<Tex>,
@@ -124,7 +141,7 @@ const FIRE_INTENSITY: f32 = 50.0;      // v11 LIGHT.fire
 const RAIN_LEVEL: f32 = 0.8;
 
 pub const HDR_FMT: MTLPixelFormat = MTLPixelFormat::RGBA16Float;
-pub const OUT_FMT: MTLPixelFormat = MTLPixelFormat::BGRA8Unorm_sRGB;
+pub const OUT_FMT: MTLPixelFormat = MTLPixelFormat::BGRA8Unorm;   // the grade writes sRGB values itself (as v11)
 
 fn srgb_to_linear(hex: u32) -> Vec3 {
     let f = |c: u32| { let c = c as f32 / 255.0; if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) } };
@@ -181,7 +198,7 @@ impl Renderer {
         };
         let scene_pso = pso("vs_scene", "fs_scene", HDR_FMT, true);
         let tone_pso = pso("vs_full", "fs_tonemap", OUT_FMT, false);
-        let tone_pso_capture = pso("vs_full", "fs_tonemap", MTLPixelFormat::RGBA8Unorm_sRGB, false);
+        let tone_pso_capture = pso("vs_full", "fs_tonemap", MTLPixelFormat::RGBA8Unorm, false);
         let shadow_pso = unsafe {
             let d = MTLRenderPipelineDescriptor::new();
             d.setVertexFunction(Some(&func("vs_shadow")));
@@ -271,6 +288,26 @@ impl Renderer {
                 t
             }
         };
+        // ---- sky, flames, bloom (12.5a) ----
+        let sky_pso = pso("vs_sky", "fs_sky", HDR_FMT, true);
+        let flame_pso = unsafe {
+            let d = MTLRenderPipelineDescriptor::new();
+            d.setVertexFunction(Some(&func("vs_flame")));
+            d.setFragmentFunction(Some(&func("fs_flame")));
+            let ca = d.colorAttachments().objectAtIndexedSubscript(0);
+            ca.setPixelFormat(HDR_FMT);
+            ca.setBlendingEnabled(true);                                  // additive (v11): no fog colour is added
+            ca.setRgbBlendOperation(MTLBlendOperation::Add); ca.setSourceRGBBlendFactor(MTLBlendFactor::One); ca.setDestinationRGBBlendFactor(MTLBlendFactor::One);
+            ca.setAlphaBlendOperation(MTLBlendOperation::Add); ca.setSourceAlphaBlendFactor(MTLBlendFactor::Zero); ca.setDestinationAlphaBlendFactor(MTLBlendFactor::One);
+            d.setDepthAttachmentPixelFormat(MTLPixelFormat::Depth32Float);
+            dev.newRenderPipelineStateWithDescriptor_error(&d).expect("flame pipeline")
+        };
+        let ds = |cmp: MTLCompareFunction| unsafe { let d = MTLDepthStencilDescriptor::new(); d.setDepthCompareFunction(cmp); d.setDepthWriteEnabled(false); dev.newDepthStencilStateWithDescriptor(&d).expect("depth state") };
+        let sky_depth_state = ds(MTLCompareFunction::Always);
+        let flame_depth_state = ds(MTLCompareFunction::Greater);
+        let kernel = |n: &str| unsafe { dev.newComputePipelineStateWithFunction_error(&func(n)) }.expect("bloom kernel");
+        let bloom_k = [kernel("bloom_prefilter"), kernel("bloom_down"), kernel("bloom_up")];
+        let flipbook = load_texture(dev, queue, &format!("{assets}/fire_flipbook.png"), false);
         let depth_state = unsafe {
             let d = MTLDepthStencilDescriptor::new();
             d.setDepthCompareFunction(MTLCompareFunction::Greater);     // reverse Z
@@ -339,20 +376,24 @@ impl Renderer {
             moon_col: (srgb_to_linear(0x9db3e0) * 0.08).extend(0.0),
             moon_vp: ortho(-42.0, 42.0, -42.0, 42.0, 1.0, 180.0) * look_at(Vec3::new(-42.0, 52.0, 22.0), Vec3::ZERO, Vec3::Y),
             face_vp: [Mat4::IDENTITY; 12],
+            inv_view_proj: Mat4::IDENTITY, flame: Vec4::new(1.125, 0.0, 0.0, 0.0),   // v11 WIND_U = wind.x * 0.25
         };
         let mut frame = frame;
-        frame.occ.z = match std::env::var("TEMPLE_DEBUG").as_deref() { Ok("shadow") => 1.0, Ok("bowl") => 2.0, Ok("moon") => 3.0, _ => 0.0 };
+        frame.occ.z = match std::env::var("TEMPLE_DEBUG").as_deref() { Ok("shadow") => 1.0, Ok("bowl") => 2.0, Ok("moon") => 3.0, Ok("nan") => 4.0, _ => 0.0 };
         frame.occ.w = if std::env::var("TEMPLE_NOSHADOW").is_ok() { 1.0 } else { 0.0 };     // measurement: brazier shadows off
         let counts = [Kind::Temple, Kind::Loose, Kind::Terrain, Kind::Cliff, Kind::Brazier, Kind::Coals].map(|k| scene.meshes.iter().filter(|m| m.kind == k).count());
         let stats = format!("{{\"meshes\":{},\"vertices\":{},\"triangles\":{},\"temple\":{},\"loose\":{},\"terrain\":{},\"cliffs\":{},\"braziers\":{},\"coals\":{}}}",
             scene.meshes.len(), scene.vertices.len(), scene.indices.len() / 3, counts[0], counts[1], counts[2], counts[3], counts[4], counts[5]);
-        Renderer { device, scene_pso, tone_pso, tone_pso_capture, depth_state, s_rep, s_clamp, vb, ib, draws, textures, shadow_pso, moon_pso, shadow_depth_state, brz_shadow, moon_shadow, brz_static, moon_static, live_dynamic: false, damage: Damage { n: 0, pad: [0; 3], pts: [Vec4::ZERO; 96] }, local_centers: scene.meshes.iter().map(|m| m.local_center).collect(), radii: scene.meshes.iter().map(|m| m.radius).collect(), dyn_rocks: Vec::new(), rest_sig: 0, rest_frame: 0, trample, moon_dirty: true, brz_dirty: true, casters, fires, rng: Rng(0x9E3779B97F4A7C15), grass_pso, grass_fill, grass, blade_vb, blade_ib, fine_h, grass_on: std::env::var("TEMPLE_NOGRASS").is_err(), last_time: 0.0, frame_no: 0, hdr: None, depth: None, size: (0, 0), frame, exposure: 1.3, stats }
+        Renderer { device, scene_pso, tone_pso, tone_pso_capture, depth_state, s_rep, s_clamp, vb, ib, draws, textures, shadow_pso, moon_pso, shadow_depth_state, brz_shadow, moon_shadow, brz_static, moon_static, live_dynamic: false, damage: Damage { n: 0, pad: [0; 3], pts: [Vec4::ZERO; 96] }, local_centers: scene.meshes.iter().map(|m| m.local_center).collect(), radii: scene.meshes.iter().map(|m| m.radius).collect(), dyn_rocks: Vec::new(), rest_sig: 0, rest_frame: 0, trample, moon_dirty: true, brz_dirty: true, casters, fires, rng: Rng(0x9E3779B97F4A7C15),
+            sky_pso, flame_pso, sky_depth_state, flame_depth_state, flipbook, flames: Vec::new(), bloom_k, bloom: Vec::new(),
+            grass_pso, grass_fill, grass, blade_vb, blade_ib, fine_h, grass_on: std::env::var("TEMPLE_NOGRASS").is_err(), last_time: 0.0, frame_no: 0, hdr: None, depth: None, size: (0, 0), frame, exposure: 1.3, stats }
     }
 
     fn ensure_targets(&mut self, w: usize, h: usize) {
         if self.size == (w, h) && self.hdr.is_some() { return; }
         self.hdr = Some(target(&self.device, HDR_FMT, w, h, MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead, MTLStorageMode::Private));
         self.depth = Some(target(&self.device, MTLPixelFormat::Depth32Float, w, h, MTLTextureUsage::RenderTarget, MTLStorageMode::Memoryless));
+        self.bloom = (1..=5).map(|k| target(&self.device, HDR_FMT, (w >> k).max(1), (h >> k).max(1), MTLTextureUsage::ShaderRead | MTLTextureUsage::ShaderWrite, MTLStorageMode::Private)).collect();
         self.size = (w, h);
     }
 
@@ -381,6 +422,11 @@ impl Renderer {
             self.frame.bowl_src[li] = (b.base + Vec3::new(0.0, 1.38 + 0.42 + b.flare * 0.2, 0.0)).extend(0.26 + b.flare * 0.15);
             self.frame.bowl_lip[li] = (b.base + Vec3::new(0.0, 1.47, 0.0)).extend(0.0);
             if li == 0 { self.frame.lmu.z = intensity / 28.0; } else { self.frame.lmu.w = intensity / 28.0; }
+            // two billboards per brazier, half a loop apart (v11 Phase 5.3), standing on the coal bed
+            for (j, (k, ph, sp)) in [(1.0f32, 0.0f32, 1.0f32), (0.82, 32.0, 0.9)].into_iter().enumerate() {
+                let f = FlameInst { pos: (b.base + Vec3::new(0.0, 1.16 + 1.2 * k, 0.0)).extend(1.0), size: Vec4::new(1.6 * k, 2.4 * k, 0.0, 0.0), anim: Vec4::new(ph, sp, b.fl, 0.0) };
+                let slot = li * 2 + j; if self.flames.len() <= slot { self.flames.resize(slot + 1, f); } self.flames[slot] = f;
+            }
         }
     }
 
@@ -530,6 +576,25 @@ impl Renderer {
         }
     }
 
+    /// Bloom: high-pass into half resolution, four 13-tap downsamples, then tent upsamples accumulated back up with the
+    /// v11 level factors (three.js BloomNode, radius 0.6: 0.52, 0.56, 0.60, 0.64, 0.68).
+    fn encode_bloom(&self, cb: &ProtocolObject<dyn MTLCommandBuffer>, hdr: &Tex) {
+        const F: [f32; 5] = [0.52, 0.56, 0.60, 0.64, 0.68];
+        unsafe {
+            let e = cb.computeCommandEncoder().unwrap();
+            let run = |k: usize, src: &Tex, dst: &Tex, w: Option<[f32; 2]>| {
+                e.setComputePipelineState(&self.bloom_k[k]);
+                e.setTexture_atIndex(Some(src), 0); e.setTexture_atIndex(Some(dst), 1);
+                if let Some(w) = w { e.setBytes_length_atIndex(NonNull::from(&w).cast(), 8, 0); }
+                e.dispatchThreads_threadsPerThreadgroup(MTLSize { width: dst.width(), height: dst.height(), depth: 1 }, MTLSize { width: 16, height: 16, depth: 1 });
+            };
+            run(0, hdr, &self.bloom[0], None);
+            for i in 0..4 { run(1, &self.bloom[i], &self.bloom[i + 1], None); }
+            for i in (0..4).rev() { run(2, &self.bloom[i + 1], &self.bloom[i], Some([F[i], if i == 3 { F[4] } else { 1.0 }])); }
+            e.endEncoding();
+        }
+    }
+
     /// Tufts drawn in the last completed frame, per layer.
     pub fn grass_counts(&self) -> Vec<u32> {
         self.grass.iter().map(|g| unsafe { *(g.args.contents().as_ptr() as *const u32).add(1) }).collect()
@@ -543,6 +608,7 @@ impl Renderer {
         let proj = perspective_infinite_reverse(cam.fov_y_deg.to_radians(), aspect, 0.1);
         let view = look_at(cam.pos, cam.target, Vec3::Y);
         self.frame.view_proj = proj * view;
+        self.frame.inv_view_proj = (proj * view).inverse();
         self.frame.cam_pos = cam.pos.extend(time);
         let dt = (time - self.last_time).clamp(0.0, 0.1);
         self.last_time = time;
@@ -581,6 +647,12 @@ impl Renderer {
             e.setFragmentTexture_atIndex(Some(&self.moon_shadow), self.textures.len() + 1);
             e.setFragmentSamplerState_atIndex(Some(&self.s_rep), 0);
             e.setFragmentSamplerState_atIndex(Some(&self.s_clamp), 1);
+            // sky first, at infinite depth, without writing depth: the scene covers it
+            e.setRenderPipelineState(&self.sky_pso);
+            e.setDepthStencilState(Some(&self.sky_depth_state));
+            e.drawPrimitives_vertexStart_vertexCount(MTLPrimitiveType::Triangle, 0, 3);
+            e.setRenderPipelineState(&self.scene_pso);
+            e.setDepthStencilState(Some(&self.depth_state));
             let rocks = self.dyn_rocks.iter().map(|r| (&r.0, &r.1, &r.2, &r.3));   // all, awake or at rest
             for (d, first, count, base) in self.draws.iter().map(|x| (&x.0, &x.1, &x.2, &x.3)).filter(|x| x.0.kind != Kind::Rock as i32 && x.0.kind != Kind::Frag as i32).chain(rocks) {
                 let dp = NonNull::from(d).cast::<c_void>();
@@ -601,7 +673,16 @@ impl Renderer {
                         MTLPrimitiveType::Triangle, MTLIndexType::UInt16, &self.blade_ib, 0, &g.args, 0);
                 }
             }
+            // flames: additive, depth-tested, not written
+            e.setRenderPipelineState(&self.flame_pso);
+            e.setDepthStencilState(Some(&self.flame_depth_state));
+            e.setCullMode(MTLCullMode::None);
+            e.setVertexBytes_length_atIndex(NonNull::new(self.flames.as_ptr() as *mut c_void).unwrap(), std::mem::size_of::<FlameInst>() * self.flames.len(), 0);
+            e.setVertexBytes_length_atIndex(fr, fsz, 1);
+            e.setFragmentTexture_atIndex(Some(&self.flipbook), 0);
+            if std::env::var("TEMPLE_NOFLAMES").is_err() { e.drawPrimitives_vertexStart_vertexCount_instanceCount(MTLPrimitiveType::TriangleStrip, 0, 4, self.flames.len()); }
             e.endEncoding();
+            self.encode_bloom(cb, hdr);
 
             let rp = MTLRenderPassDescriptor::new();
             let ca = rp.colorAttachments().objectAtIndexedSubscript(0);
@@ -611,14 +692,16 @@ impl Renderer {
             let e = cb.renderCommandEncoderWithDescriptor(&rp).expect("tone encoder");
             e.setRenderPipelineState(if capture { &self.tone_pso_capture } else { &self.tone_pso });
             e.setFragmentTexture_atIndex(Some(hdr), 0);
-            e.setFragmentBytes_length_atIndex(NonNull::from(&self.exposure).cast(), 4, 0);
+            e.setFragmentTexture_atIndex(Some(&self.bloom[0]), 1);
+            let post = Post { exposure: self.exposure, bloom: if std::env::var("TEMPLE_NOBLOOM").is_ok() { 0.0 } else { 0.55 }, aspect: w as f32 / h as f32, time, debug: match std::env::var("TEMPLE_DEBUG").as_deref() { Ok("nan") => 1.0, Ok("hot") => 2.0, _ => 0.0 }, pad: [0.0; 3] };
+            e.setFragmentBytes_length_atIndex(NonNull::from(&post).cast(), std::mem::size_of::<Post>(), 0);
             e.drawPrimitives_vertexStart_vertexCount(MTLPrimitiveType::Triangle, 0, 3);
             e.endEncoding();
         }
     }
 
     pub fn capture_texture(&self, w: usize, h: usize) -> Tex {
-        target(&self.device, MTLPixelFormat::RGBA8Unorm_sRGB, w, h, MTLTextureUsage::RenderTarget, MTLStorageMode::Shared)
+        target(&self.device, MTLPixelFormat::RGBA8Unorm, w, h, MTLTextureUsage::RenderTarget, MTLStorageMode::Shared)
     }
 }
 
