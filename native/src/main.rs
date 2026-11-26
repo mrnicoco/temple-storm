@@ -1,6 +1,6 @@
 //! Temple of the Storm — native Metal viewer (Phase 12).
 //! 12.1: window, CAMetalLayer, frame timing.  12.2: the Blender scene with its baked lighting, measurement shots.
-//! Keys: 1-8 measurement shots, B boulders, R reset, G grass on/off, Esc quits.  Env: TEMPLE_ASSETS (folder), TEMPLE_SHOT (name), TEMPLE_CAPTURE (png path),
+//! Keys: 1-8 measurement shots, B boulders, R reset, G grass, N rain, Esc quits.  Env: TEMPLE_ASSETS (folder), TEMPLE_SHOT (name), TEMPLE_CAPTURE (png path),
 //! TEMPLE_EXIT_AFTER (seconds, prints a JSON summary).
 #![allow(unused_unsafe)]
 
@@ -207,6 +207,7 @@ impl ApplicationHandler for App {
                     if let Some(g) = &mut self.gpu {
                         match c.as_str() {
                             "g" => g.renderer.grass_on = !g.renderer.grass_on,
+                            "n" => g.renderer.rain_on = !g.renderer.rain_on,
                             "b" => g.physics.release(3),
                             "r" => { g.physics.build(&g.scene); for l in &g.physics.loose { g.renderer.set_piece_model(l.mesh, g.physics.loose_model(l)); } }
                             _ => {}

@@ -17,7 +17,7 @@ struct Frame {
     float4 fog;             // rgb linear, w density
     float4 occ;             // rain shelter map: x half size, y max height
     // ---- real-time lights (12.3b) ----
-    float4 brzPos[2];       // xyz light position (flickers and moves with the flames)
+    float4 brzPos[2];       // xyz light position (flickers and moves with the flames), w intensity
     float4 brzShadow[2];    // xyz shadow cube centre (fixed: the static scene's cubes are rendered once), w far (m)
     float4 brzCol[2];       // rgb colour * intensity (candela, three.js physical units)
     float4 bowlSrc[2];      // flame body centre, w its radius
@@ -28,6 +28,7 @@ struct Frame {
     float4x4 faceVP[12];    // brazier shadow cube faces (light * 6 + face)
     float4x4 invViewProj;   // sky rays
     float4 flame;           // x wind bend (v11 WIND_U)
+    float4 rain;            // x level (0.8), y lightning flash
 };
 
 struct ShadowPass { float4x4 vp; float4 lightPos; };
@@ -623,6 +624,129 @@ fragment float4 fs_flame(FOut in [[stage_in]], constant Frame& F [[buffer(1)]], 
     c = mix(c, float3(1.0, 0.62, 0.12), smoothstep(0.5, 0.75, tt));
     c = mix(c, float3(1.0, 0.82, 0.42), smoothstep(0.75, 1.0, tt));
     return float4(max(c * 1.5 * inside, 0.0), 0.0);
+}
+
+
+// ================= rain (v11 Phase 7): near drops, far drops, splashes =================
+// Each drop falls through a box that follows the camera (wrapped), carried by the wind; camera-facing ribbons stretched
+// along the velocity (motion blur). Nearly invisible against the night, bright when backlit by the braziers (forward
+// scattering) or in lightning; hidden under the architraves (rain shelter map). Splashes: every near drop splashes where and
+// when it reaches the surface below it (fine relief or stone tops): a crown of spikes, droplets in arcs, a spreading ring.
+struct RainLayer { float B; float H; float yOff; float layer; };   // box size, height, offset below the camera, 0 near / 1 far
+struct ROut { float4 pos [[position]]; float2 q; float3 col [[flat]]; float seed [[flat]]; float pr [[flat]]; };
+
+static float3 dropCenter(float4 sd, constant Frame& F, constant RainLayer& R, float t, thread float& ftOut) {
+    float S = sd.w * 9.0;                                           // 6-12 m/s
+    float c = fmod(sd.y - t * S, R.H); c += c < 0.0 ? R.H : 0.0;
+    float ft = (R.H - c) / S; ftOut = ft;
+    float2 w = sd.xz + WIND.xz * ft, cam = F.camPos.xz;
+    float2 xz = cam + fmod(fmod(w - cam + R.B * 0.5, R.B) + R.B, R.B) - R.B * 0.5;
+    return float3(xz.x, F.camPos.y - R.H * R.yOff + c, xz.y);
+}
+static float sheltered(float3 P, constant Frame& F, texture2d<float> occ) {
+    constexpr sampler sc(filter::linear, address::clamp_to_edge);
+    float2 ouv = (P.xz + F.occ.x) / (F.occ.x * 2.0);
+    bool inG = all(ouv > 0.0) && all(ouv < 1.0);
+    return (inG && P.y < occ.sample(sc, float2(ouv.x, 1.0 - ouv.y)).x * F.occ.y) ? 0.0 : 1.0;
+}
+static float surfaceAt(float2 xz, constant Frame& F, texture2d<float> fineH, texture2d<float> occ) {
+    constexpr sampler sc(filter::linear, address::clamp_to_edge);
+    float h = fineH.sample(sc, ((xz + 65.0) / (130.0 / 640.0) + 0.5) / 641.0, level(0)).x;
+    float2 ouv = (xz + F.occ.x) / (F.occ.x * 2.0);
+    if (all(ouv > 0.0) && all(ouv < 1.0)) h = max(h, occ.sample(sc, float2(ouv.x, 1.0 - ouv.y), level(0)).x * F.occ.y);
+    return h;
+}
+static float rainLit(float3 P, constant Frame& F) {
+    float l = 0.0; for (int i = 0; i < 2; i++) { float3 L = F.brzPos[i].xyz - P; l += F.brzPos[i].w * 0.12 * 0.6 / (dot(L, L) + 0.5); } return l;
+}
+
+vertex ROut vs_rain(uint vid [[vertex_id]], uint iid [[instance_id]], const device float4* seeds [[buffer(0)]], constant Frame& F [[buffer(1)]],
+                    constant RainLayer& R [[buffer(2)]], texture2d<float> occ [[texture(0)]]) {
+    float4 sd = seeds[iid]; float ft;
+    float3 C = dropCenter(sd, F, R, F.camPos.w, ft);
+    float3 vel = float3(WIND.x, -sd.w * 9.0, WIND.z), dir = normalize(vel);
+    float3 toCam = F.camPos.xyz - C; float dist = length(toCam);
+    float3 side = normalize(cross(dir, toCam / dist));
+    float2 q = float2((vid & 1) ? 1.0 : -1.0, (vid >> 1) ? 1.0 : 0.0);
+    float width = R.layer < 0.5 ? (0.0035 + dist * 0.0006) * sd.w : 0.002 + dist * 0.0005;
+    float3 P = C + dir * (length(vel) * 0.045 * (q.y - 0.5)) + side * width * q.x;
+    float lit = 0.0;
+    if (R.layer < 0.5) {
+        float3 v = -toCam / dist;
+        for (int i = 0; i < 2; i++) { float3 L = F.brzPos[i].xyz - C; float3 l = normalize(L);
+            lit += F.brzPos[i].w * 0.12 * (pow(max(dot(v, l), 0.0), 4.0) * 2.5 + 0.2) / (dot(L, L) + 0.5); }   // forward scattering
+    } else lit = rainLit(C, F);
+    float fade = R.layer < 0.5 ? smoothstep(0.6, 2.0, dist) * (1.0 - smoothstep(R.B * 0.3, R.B * 0.5, dist))
+                               : smoothstep(13.0, 18.0, dist) * (1.0 - smoothstep(55.0, 70.0, dist));
+    ROut o; o.pos = F.viewProj * float4(P, 1.0); o.q = q;
+    o.col = (float3(1.0, 0.55, 0.25) * lit + float3(0.55, 0.62, 0.75) * (F.rain.y * 2.2 + 0.05)) * fade * sheltered(C, F, occ) * F.rain.x * 0.7;
+    o.seed = 0.0; o.pr = 0.0;
+    return o;
+}
+fragment float4 fs_rain(ROut in [[stage_in]]) {
+    return float4(in.col * (1.0 - abs(in.q.x)) * sin(in.q.y * 3.14159), 0.0);
+}
+
+constant float SPL_DUR = 0.13;
+// Where and when the drop met the surface: the splash stays where it landed (the drop's own fall goes on below ground).
+static float4 splashState(float4 sd, constant Frame& F, constant RainLayer& R, texture2d<float> fineH, texture2d<float> occ) {
+    float ft; float3 C = dropCenter(sd, F, R, F.camPos.w, ft);
+    float S = sd.w * 9.0;
+    float since = (surfaceAt(C.xz, F, fineH, occ) - C.y) / S;
+    float fti = ft - max(since, 0.0);
+    float2 w = sd.xz + WIND.xz * fti, cam = F.camPos.xz;
+    float2 xz = cam + fmod(fmod(w - cam + R.B * 0.5, R.B) + R.B, R.B) - R.B * 0.5;
+    return float4(xz.x, surfaceAt(xz, F, fineH, occ), xz.y, since);
+}
+static float3 splLight(float3 P, constant Frame& F) { return float3(0.55, 0.62, 0.75) * (F.rain.y * 2.2 + 0.06) + float3(1.0, 0.55, 0.25) * rainLit(P, F); }
+
+vertex ROut vs_splash(uint vid [[vertex_id]], uint iid [[instance_id]], const device float4* seeds [[buffer(0)]], constant Frame& F [[buffer(1)]],
+                      constant RainLayer& R [[buffer(2)]], texture2d<float> fineH [[texture(0)]], texture2d<float> occ [[texture(1)]]) {
+    float4 sd = seeds[iid];
+    float4 st = splashState(sd, F, R, fineH, occ);
+    float active = (st.w >= 0.0 && st.w < SPL_DUR) ? 1.0 : 0.0;
+    float3 C = st.xyz + float3(0, 0.005, 0);
+    float2 q = float2((vid & 1) ? 1.0 : -1.0, (vid >> 1) ? 1.0 : 0.0);
+    ROut o;
+    float d = distance(C, F.camPos.xyz);
+    float fade = (1.0 - smoothstep(R.B * 0.3, R.B * 0.48, d)) * smoothstep(0.5, 1.5, d);
+    o.col = splLight(C, F) * fade * F.rain.x * active;
+    o.seed = sd.x + sd.z; o.pr = saturate(st.w / SPL_DUR); o.q = q;
+    float3 P;
+    if (R.layer < 0.5) {                                           // crown: camera-facing
+        float size = 0.16 * sd.w * active;
+        float3 right = normalize(cross(float3(0, 1, 0), F.camPos.xyz - C));
+        P = C + right * q.x * size + float3(0, 1, 0) * q.y * size;
+    } else {                                                       // ring: lying flat on the surface
+        float r = 0.075 * sd.w * active;
+        P = C + float3(q.x * r, 0.0, (q.y * 2.0 - 1.0) * r);
+    }
+    o.pos = F.viewProj * float4(P, 1.0);
+    return o;
+}
+static float shash(float sd, float k) { return fract(sin(sd * (12.9898 + k * 7.31)) * 43758.5453); }
+fragment float4 fs_crown(ROut in [[stage_in]]) {
+    float cx = in.q.x, cy = in.q.y, pr = in.pr, sd = in.seed;
+    float crown = 0.0, rim = pr * 0.55 + 0.1;
+    for (int k = 0; k < 8; k++) {
+        float xk = (float(k) / 7.0 * 2.0 - 1.0) * rim, hk = max(1.0 - pr / 0.55, 0.0) * (shash(sd, k) * 0.25 + 0.15);
+        crown = max(crown, smoothstep(0.03, 0.0, abs(cx - xk)) * (cy < hk ? 1.0 : 0.0));
+    }
+    float drops = 0.0;
+    for (int k = 0; k < 6; k++) {
+        float vx = (float(k) / 5.0 * 2.0 - 1.0) * (shash(sd, k + 10) * 0.6 + 0.9), vy = shash(sd, k + 20) * 1.6 + 1.6;
+        float tt = pr * 0.6, px = vx * tt, py = vy * tt - tt * tt * 4.5;
+        float qx = px - vx * 0.05, qy = py - (vy - tt * 9.0) * 0.05;          // a little back along the motion: motion blur
+        float2 ab = float2(px - qx, py - qy), ap = float2(cx - qx, cy - qy);
+        float h = saturate(dot(ap, ab) / max(dot(ab, ab), 1e-5));
+        drops = max(drops, smoothstep(0.035, 0.0, length(ap - ab * h)) * (py > 0.0 ? 1.0 : 0.0));
+    }
+    return float4(in.col * max(crown * 0.8, drops) * (1.0 - pr * 0.5), 0.0);
+}
+fragment float4 fs_ring(ROut in [[stage_in]]) {
+    float pr = in.pr, r = length(float2(in.q.x, in.q.y * 2.0 - 1.0)), rr = pr * 0.85 + 0.1;
+    float ring = smoothstep(0.09, 0.0, abs(r - rr)) * (1.0 - pr) + smoothstep(0.5, 0.0, r) * 0.25 * max(1.0 - pr * 2.0, 0.0);
+    return float4(in.col * ring, 0.0);
 }
 
 // ================= bloom (v11: three.js BloomNode, strength 0.55, radius 0.6, threshold 0.9) =================

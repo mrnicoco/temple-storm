@@ -19,8 +19,12 @@ type Buf = Retained<ProtocolObject<dyn MTLBuffer>>;
 struct Frame {
     view_proj: Mat4, cam_pos: Vec4, lm_k: [Vec4; 6], lmu: Vec4, lm_gain: Vec4, braz_tint: Vec4, hemi_sky: Vec4, hemi_ground: Vec4, fog: Vec4, occ: Vec4,
     brz_pos: [Vec4; 2], brz_shadow: [Vec4; 2], brz_col: [Vec4; 2], bowl_src: [Vec4; 2], bowl_lip: [Vec4; 2], moon_dir: Vec4, moon_col: Vec4, moon_vp: Mat4, face_vp: [Mat4; 12],
-    inv_view_proj: Mat4, flame: Vec4,
+    inv_view_proj: Mat4, flame: Vec4, rain: Vec4,
 }
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct RainLayer { b: f32, h: f32, y_off: f32, layer: f32 }
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -125,6 +129,10 @@ pub struct Renderer {
     flames: Vec<FlameInst>,
     bloom_k: [Retained<ProtocolObject<dyn MTLComputePipelineState>>; 3],
     bloom: Vec<Tex>,
+    rain_pso: [Retained<ProtocolObject<dyn MTLRenderPipelineState>>; 3],   // drops, crowns, rings
+    rain_near: Buf,
+    rain_far: Buf,
+    pub rain_on: bool,
     last_time: f32,
     frame_no: u64,
     hdr: Option<Tex>,
@@ -302,6 +310,24 @@ impl Renderer {
             d.setDepthAttachmentPixelFormat(MTLPixelFormat::Depth32Float);
             dev.newRenderPipelineStateWithDescriptor_error(&d).expect("flame pipeline")
         };
+        let additive = |vs: &str, fs: &str| unsafe {
+            let d = MTLRenderPipelineDescriptor::new();
+            d.setVertexFunction(Some(&func(vs)));
+            d.setFragmentFunction(Some(&func(fs)));
+            let ca = d.colorAttachments().objectAtIndexedSubscript(0);
+            ca.setPixelFormat(HDR_FMT);
+            ca.setBlendingEnabled(true);
+            ca.setRgbBlendOperation(MTLBlendOperation::Add); ca.setSourceRGBBlendFactor(MTLBlendFactor::One); ca.setDestinationRGBBlendFactor(MTLBlendFactor::One);
+            ca.setAlphaBlendOperation(MTLBlendOperation::Add); ca.setSourceAlphaBlendFactor(MTLBlendFactor::Zero); ca.setDestinationAlphaBlendFactor(MTLBlendFactor::One);
+            d.setDepthAttachmentPixelFormat(MTLPixelFormat::Depth32Float);
+            dev.newRenderPipelineStateWithDescriptor_error(&d).expect("additive pipeline")
+        };
+        let rain_pso = [additive("vs_rain", "fs_rain"), additive("vs_splash", "fs_crown"), additive("vs_splash", "fs_ring")];
+        // v11 Phase 7: 9,000 near drops in a 34 x 22 m box, 14,000 far drops in 140 x 30 m (positions in the box, speed factor)
+        let mut srng = Rng(0x51A5F00D);
+        let mut seeds = |n: usize, b: f32, h: f32| -> Buf { let v: Vec<[f32; 4]> = (0..n).map(|_| [srng.next() * b, srng.next() * h, srng.next() * b, 0.7 + srng.next() * 0.6]).collect(); buffer(dev, &v) };
+        let rain_near = seeds(9000, 34.0, 22.0);
+        let rain_far = seeds(14000, 140.0, 30.0);
         let ds = |cmp: MTLCompareFunction| unsafe { let d = MTLDepthStencilDescriptor::new(); d.setDepthCompareFunction(cmp); d.setDepthWriteEnabled(false); dev.newDepthStencilStateWithDescriptor(&d).expect("depth state") };
         let sky_depth_state = ds(MTLCompareFunction::Always);
         let flame_depth_state = ds(MTLCompareFunction::Greater);
@@ -377,6 +403,7 @@ impl Renderer {
             moon_vp: ortho(-42.0, 42.0, -42.0, 42.0, 1.0, 180.0) * look_at(Vec3::new(-42.0, 52.0, 22.0), Vec3::ZERO, Vec3::Y),
             face_vp: [Mat4::IDENTITY; 12],
             inv_view_proj: Mat4::IDENTITY, flame: Vec4::new(1.125, 0.0, 0.0, 0.0),   // v11 WIND_U = wind.x * 0.25
+            rain: Vec4::new(RAIN_LEVEL, 0.0, 0.0, 0.0),
         };
         let mut frame = frame;
         frame.occ.z = match std::env::var("TEMPLE_DEBUG").as_deref() { Ok("shadow") => 1.0, Ok("bowl") => 2.0, Ok("moon") => 3.0, Ok("nan") => 4.0, _ => 0.0 };
@@ -385,7 +412,7 @@ impl Renderer {
         let stats = format!("{{\"meshes\":{},\"vertices\":{},\"triangles\":{},\"temple\":{},\"loose\":{},\"terrain\":{},\"cliffs\":{},\"braziers\":{},\"coals\":{}}}",
             scene.meshes.len(), scene.vertices.len(), scene.indices.len() / 3, counts[0], counts[1], counts[2], counts[3], counts[4], counts[5]);
         Renderer { device, scene_pso, tone_pso, tone_pso_capture, depth_state, s_rep, s_clamp, vb, ib, draws, textures, shadow_pso, moon_pso, shadow_depth_state, brz_shadow, moon_shadow, brz_static, moon_static, live_dynamic: false, damage: Damage { n: 0, pad: [0; 3], pts: [Vec4::ZERO; 96] }, local_centers: scene.meshes.iter().map(|m| m.local_center).collect(), radii: scene.meshes.iter().map(|m| m.radius).collect(), dyn_rocks: Vec::new(), rest_sig: 0, rest_frame: 0, trample, moon_dirty: true, brz_dirty: true, casters, fires, rng: Rng(0x9E3779B97F4A7C15),
-            sky_pso, flame_pso, sky_depth_state, flame_depth_state, flipbook, flames: Vec::new(), bloom_k, bloom: Vec::new(),
+            sky_pso, flame_pso, sky_depth_state, flame_depth_state, flipbook, flames: Vec::new(), bloom_k, bloom: Vec::new(), rain_pso, rain_near, rain_far, rain_on: std::env::var("TEMPLE_NORAIN").is_err(),
             grass_pso, grass_fill, grass, blade_vb, blade_ib, fine_h, grass_on: std::env::var("TEMPLE_NOGRASS").is_err(), last_time: 0.0, frame_no: 0, hdr: None, depth: None, size: (0, 0), frame, exposure: 1.3, stats }
     }
 
@@ -416,7 +443,7 @@ impl Renderer {
             let col = dim.lerp(bright, ((b.fl - 0.55) / 0.8).clamp(0.0, 1.0));
             let lp = b.base + Vec3::new((vnoise3(time * 2.3, b.seed, 5.0) - 0.5) * 0.12, 2.1 + b.flare * 0.25, (vnoise3(time * 2.3, b.seed, 6.0) - 0.5) * 0.12);
             let li = if b.base.x < 0.0 { 0 } else { 1 };
-            self.frame.brz_pos[li] = lp.extend(SHADOW_FAR);
+            self.frame.brz_pos[li] = lp.extend(intensity);
             self.frame.brz_shadow[li] = (b.base + Vec3::new(0.0, 2.1, 0.0)).extend(SHADOW_FAR);
             self.frame.brz_col[li] = (col * intensity).extend(0.0);
             self.frame.bowl_src[li] = (b.base + Vec3::new(0.0, 1.38 + 0.42 + b.flare * 0.2, 0.0)).extend(0.26 + b.flare * 0.15);
@@ -681,6 +708,29 @@ impl Renderer {
             e.setVertexBytes_length_atIndex(fr, fsz, 1);
             e.setFragmentTexture_atIndex(Some(&self.flipbook), 0);
             if std::env::var("TEMPLE_NOFLAMES").is_err() { e.drawPrimitives_vertexStart_vertexCount_instanceCount(MTLPrimitiveType::TriangleStrip, 0, 4, self.flames.len()); }
+            if self.rain_on {
+                let near = RainLayer { b: 34.0, h: 22.0, y_off: 0.4, layer: 0.0 };
+                let far = RainLayer { b: 140.0, h: 30.0, y_off: 0.3, layer: 1.0 };
+                let occ = &self.textures[15];
+                e.setVertexBytes_length_atIndex(fr, fsz, 1);
+                for (buf, layer, n) in [(&self.rain_far, &far, 14000usize), (&self.rain_near, &near, 9000)] {
+                    e.setRenderPipelineState(&self.rain_pso[0]);
+                    e.setVertexBuffer_offset_atIndex(Some(buf), 0, 0);
+                    e.setVertexBytes_length_atIndex(NonNull::from(layer).cast(), std::mem::size_of::<RainLayer>(), 2);
+                    e.setVertexTexture_atIndex(Some(occ), 0);
+                    e.drawPrimitives_vertexStart_vertexCount_instanceCount(MTLPrimitiveType::TriangleStrip, 0, 4, n);
+                }
+                // splashes of the near drops: crowns (layer 0 = camera-facing) and rings (layer 1 = flat)
+                e.setVertexBuffer_offset_atIndex(Some(&self.rain_near), 0, 0);
+                e.setVertexTexture_atIndex(Some(&self.fine_h), 0);
+                e.setVertexTexture_atIndex(Some(occ), 1);
+                for (k, lay) in [(1usize, 0.0f32), (2, 1.0)] {
+                    let l = RainLayer { layer: lay, ..near };
+                    e.setRenderPipelineState(&self.rain_pso[k]);
+                    e.setVertexBytes_length_atIndex(NonNull::from(&l).cast(), std::mem::size_of::<RainLayer>(), 2);
+                    e.drawPrimitives_vertexStart_vertexCount_instanceCount(MTLPrimitiveType::TriangleStrip, 0, 4, 9000);
+                }
+            }
             e.endEncoding();
             self.encode_bloom(cb, hdr);
 

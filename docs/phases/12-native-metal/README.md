@@ -145,3 +145,11 @@ Ported from v11 Phase 9: two layers of tufts of 3 blades (5 triangles each) on w
 **Investigation: black squares above the flames.** A square of NaN/Inf appeared over each brazier, even with flames and bloom off in the composite. A debug view (`TEMPLE_DEBUG=nan`, NaN/Inf tested on the bits so fast math cannot remove the test) showed the HDR image clean and the bloom texture infinite: a GGX highlight reaching the half-float ceiling (65,504) overflowed the blur's sums. Compiling without fast math hid it but cost 7× the GPU time (80 ms). Fix: the high-pass now reads four full-resolution pixels each weighted 1/(1 + luma) (Karis average) with a clamp; this also removed two glowing dots that single sparkling pixels made through the bloom. Also added three.js's geometry roughness (curvature across the pixel widens the highlight).
 
 **Measurements** (2560×1440, vsync; an Electron app and Logitech's agent were using CPU and GPU): rain 9.5 ms, brazier 10.8, wide 11.8, stone 10.8, low 9.0, field 8.9, plaza 7.0, wave 8.0 ms GPU; 83-120 FPS.
+
+## 12.5b Rain and splashes
+
+Ported from v11 Phase 7: 9,000 near drops (34 × 22 m box following the camera) and 14,000 far drops (140 × 30 m, 14-70 m), same seeds construction, speeds (6-12 m/s), wind, camera-facing ribbons stretched along the velocity, forward scattering of the brazier light, lightning term, hidden under the architraves (rain shelter map), cross-fade between layers. Splashes: every near drop splashes where and when it meets the surface below it (crown of 8 spikes and 6 droplets in arcs, plus a ring spreading on the surface, 0.13 s). All additive, drawn as instanced triangle strips with the per-drop work (position, light, shelter) done once per vertex.
+
+**Difference with v11.** The surface under a drop is the fine relief (641², 20 cm) instead of the physics grid (161², 81 cm): splashes sit on the rendered ground rather than slightly above or below it.
+
+**Cost** (GPU ms with / without rain): rain shot 9.2 / 7.5, brazier 12.5 / 10.6, wide 12.9 / 11.5, field 9.0 / 8.6. Key `N` toggles the rain, `TEMPLE_NORAIN=1` starts without it.
