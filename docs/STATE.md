@@ -63,6 +63,9 @@ Short, living status of the project. Update it every time a phase starts or clos
 | 2026-11-25 | 12 | **Native port on Metal**, for maximum quality on this Mac (M1 Pro). Host **Rust + `objc2-metal`**, **Rapier native**; keep everything (effects and physics). |
 | 2026-11-25 | 12 | Code in **`native/` in this repository**, as Phase 12. **Xcode installed** (with GPU frame capture) once the user has freed disk space (12 GB free at start). |
 | 2026-11-25 | 12 | Real-time lights and shadows **moved before the grass** (from 12.5 to 12.3b): without them the native image could not be compared with v11. |
+| 2026-11-26 | 12 | Clean back-to-back measurements **dropped**: the orders of magnitude already measured are enough. |
+| 2026-11-26 | 12 | Public release: **downloadable macOS app**, built on this Mac. **Mac only**: the renderer is Metal; Windows and Linux would need a wgpu port; the v11 web version stays the cross-platform one. |
+| 2026-11-26 | 12 | Hosting: **Cloudflare R2** (free tier: 10 GB, free egress), else a GitHub release (the user will make the repository public later). **Ad-hoc signature** (first launch: right-click > Open). |
 
 ## Working setup
 
