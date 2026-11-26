@@ -31,15 +31,100 @@ struct Frame {
     float4 rain;            // x level (0.8), y lightning flash
     float4x4 view;
     float4x4 proj;
+    float4 screen;          // drawable size (px)
+    float4 flashDir;        // lightning: direction of the channel (sky glow)
+    float4 strike;          // light at a temple impact: xyz, w intensity (v11 strikeLight, #cfd8ff)
 };
 
+#define FOG_SLOT 24          // froxel grid: in-scatter (rgb) and transmittance (a), read by every material
+
 struct ShadowPass { float4x4 vp; float4 lightPos; };
+
+// ================= volumetric fog (v11 Phase 7.2): froxel grid [Wronski 2014; Hillaire, Frostbite 2015] =================
+constant uint FX = 128, FY = 72, FZ = 64;
+constant float FNEAR = 0.5, FFAR = 80.0;
+static float sliceDepth(float s) { return FNEAR * pow(FFAR / FNEAR, s / float(FZ)); }
+// The integrated grid at a pixel: rgb in-scatter from the camera to that depth, a transmittance.
+static float4 fogAt(float3 pw, float2 px, constant Frame& F, texture3d<float> fg) {
+    constexpr sampler s(filter::linear, address::clamp_to_edge);
+    float d = max(-(F.view * float4(pw, 1.0)).z, FNEAR);
+    float3 uvw = float3(px.x / F.screen.x, 1.0 - px.y / F.screen.y, saturate(log(d / FNEAR) / log(FFAR / FNEAR)));
+    return fg.sample(s, uvw);
+}
+static float4 fogFar(float2 px, constant Frame& F, texture3d<float> fg) {
+    constexpr sampler s(filter::linear, address::clamp_to_edge);
+    return fg.sample(s, float3(px.x / F.screen.x, 1.0 - px.y / F.screen.y, 1.0));
+}
+
+struct VFParams {
+    float4x4 invProj; float4x4 camWorld; float4x4 prevViewProj; float4x4 prevView;
+    float4 hfog;        // dens, fall, base, veil
+    float4 misc;        // scat, mist, edge, alpha
+    float4 amb;         // rgb ambient, w jitter
+    float4 flash;       // xyz direction, w strength
+    float4 occ0;        // occupancy grid origin xyz, voxel
+    float4 occN;        // dims x, y, z
+};
+static float occAt(float3 q, constant VFParams& V, texture3d<float> occ) {
+    constexpr sampler s(filter::linear, address::clamp_to_zero);
+    float3 u = (q - V.occ0.xyz) / (V.occN.xyz * V.occ0.w);
+    return occ.sample(s, float3(u.x, u.z, u.y)).x;             // stored x, z, y (v11 layout)
+}
+static float hg(float c, float g) { return (1.0 - g * g) / (4.0 * M_PI_F) / pow(1.0 + g * g - 2.0 * g * c, 1.5); }   // Henyey-Greenstein
+
+kernel void fog_light(uint3 id [[thread_position_in_grid]], constant Frame& F [[buffer(0)]], constant VFParams& V [[buffer(1)]],
+                      texture3d<float> occ [[texture(0)]], texture3d<float> hist [[texture(1)]], texture3d<float, access::write> dst [[texture(2)]]) {
+    if (id.x >= FX || id.y >= FY || id.z >= FZ) return;
+    float u = (id.x + 0.5) / FX, v = (id.y + 0.5) / FY;
+    float d = sliceDepth(id.z + V.amb.w);
+    float4 vp = V.invProj * float4(u * 2.0 - 1.0, v * 2.0 - 1.0, 1.0, 1.0);
+    float3 vdir = normalize(vp.xyz / vp.w);
+    float3 P = (V.camWorld * float4(vdir * (d / -vdir.z), 1.0)).xyz;
+    // rain mist around the stones below ~4 m, within 15-30 m of the temple; dense ring at the world's edge (42-62 m)
+    float mistR = smoothstep(30.0, 15.0, length(P.xz));
+    float sigT = V.hfog.x * exp(-V.hfog.y * (P.y - V.hfog.z)) + V.hfog.w
+               + V.misc.y * mistR * min(exp(-P.y / 3.0), 1.0)
+               + smoothstep(42.0, 62.0, max(abs(P.x), abs(P.z))) * V.misc.z * min(exp(-P.y / 35.0), 1.0);
+    float3 Vd = normalize(P - F.camPos.xyz);
+    float3 L = V.amb.rgb;                                            // ambient: thick fog tends to the night mist colour
+    for (int i = 0; i < 2; i++) {
+        float3 LP = F.brzPos[i].xyz, Ld = LP - P;
+        float a = 0.0; for (int k = 1; k <= 8; k++) a += occAt(mix(P, LP, k / 9.0), V, occ);   // shafts between the columns
+        L += F.brzCol[i].rgb / (dot(Ld, Ld) + 0.3) * hg(dot(normalize(Ld), Vd), 0.35) * exp(-a * 2.0);
+    }
+    if (V.flash.w > 0.0) {
+        float a = 0.0; for (int k = 1; k <= 8; k++) a += occAt(P + V.flash.xyz * (k * 1.1), V, occ);
+        L += float3(0.8, 0.85, 1.0) * V.flash.w * hg(dot(V.flash.xyz, Vd), 0.35) * exp(-a * 2.0);
+    }
+    float4 cur = float4(L * sigT * 0.9 * V.misc.x, sigT);
+    // temporal reprojection: this point in the previous frame's grid
+    float4 pc = V.prevViewProj * float4(P, 1.0); float2 pn = pc.xy / pc.w;
+    float pd = -(V.prevView * float4(P, 1.0)).z;
+    float ps = log(max(pd, FNEAR) / FNEAR) / log(FFAR / FNEAR);
+    bool inside = all(abs(pn) < 1.0) && pd > FNEAR && ps < 1.0;
+    constexpr sampler s(filter::linear, address::clamp_to_edge);
+    float4 h = hist.sample(s, float3(pn * 0.5 + 0.5, ps));
+    dst.write(inside ? mix(h, cur, V.misc.w) : cur, id);
+}
+kernel void fog_integrate(uint2 id [[thread_position_in_grid]], texture3d<float, access::read> src [[texture(0)]], texture3d<float, access::write> dst [[texture(1)]]) {
+    if (id.x >= FX || id.y >= FY) return;
+    float3 acc = 0.0; float T = 1.0;
+    for (uint z = 0; z < FZ; z++) {
+        float4 s = src.read(uint3(id, z));
+        float ds = sliceDepth(z + 1) - sliceDepth(z);
+        float sig = max(s.w, 1e-5), tr = exp(-sig * ds);
+        acc += T * s.xyz * (1.0 - tr) / sig;                        // energy-conserving slice integral
+        T *= tr;
+        dst.write(float4(acc, T), uint3(id, z));
+    }
+}
+
 
 struct Draw { float4x4 model; float4 ext; float4 tint; int kind; int pad0; int pad1; int pad2; };
 
 enum { K_TEMPLE = 0, K_LOOSE = 1, K_TERRAIN = 2, K_CLIFF = 3, K_BRONZE = 4, K_COALS = 5, K_ROCK = 6, K_FRAG = 7, K_LAND = 8 };
 
-struct Damage { int n; int pad0; int pad1; int pad2; float4 pts[96]; };   // scars on the temple (v11 DMG)
+struct Damage { int n; int ns; int pad1; int pad2; float4 pts[96]; float4 scorch[20]; };   // scars; lightning scorches (xyz, w heat)   // scars on the temple (v11 DMG)
 
 // Texture slots (no 16-sampler limit here: every set is bound at once).
 enum { T_GRANITE, T_GRANITE_RH, T_WEATHER, T_LIME, T_LIME_RH, T_GRASS, T_GRASS_RH, T_DIRT, T_DIRT_RH, T_SCREE, T_SCREE_RH,
@@ -281,6 +366,16 @@ static Surface granite(VOut in, constant Frame& F, constant Draw& D, constant Da
     o.rough = mix(o.rough, 0.75, core);
     o.n = normalize(o.n + bumpFrom(scarH, 1.0, in.pw, Nw));
     o.emissive = 0.0;
+    // lightning scorches (v11 Phase 6): Lichtenberg-like burn, white-hot first, then black
+    for (int i = 0; i < G.ns; i++) {
+        float3 q = (in.pw - G.scorch[i].xyz) / 0.8; float r = length(q);
+        if (r > 1.0) continue;
+        float rid = pow(1.0 - abs(noise3(q * 5.0 + 1.0)), 7.0) + pow(1.0 - abs(noise3(q * 11.0 + 4.0)), 9.0) * 0.6;
+        float a = saturate((1.0 - smoothstep(0.0, 0.45, r)) + rid * (1.0 - smoothstep(0.2, 1.0, r))) * 0.92;
+        float hot = G.scorch[i].w;
+        o.albedo = mix(o.albedo, float3(0.035, 0.03, 0.026), a); o.rough = mix(o.rough, 0.95, a);
+        o.emissive += mix(float3(1.0, 0.35, 0.05), float3(1.0, 0.85, 0.6), hot) * hot * hot * 6.0 * a;
+    }
     return o;
 }
 
@@ -409,6 +504,7 @@ static Surface coals(VOut in, constant Frame& F) {
 fragment float4 fs_scene(VOut in [[stage_in]], constant Frame& F [[buffer(1)]], constant Draw& D [[buffer(2)]],
                          constant Damage& G [[buffer(3)]], array<texture2d<float>, T_COUNT> T [[texture(0)]],
                          depthcube_array<float> brzShadow [[texture(T_COUNT)]], depth2d<float> moonShadowMap [[texture(T_COUNT + 1)]],
+                         texture3d<float> fogG [[texture(FOG_SLOT)]],
                          sampler sRep [[sampler(0)]], sampler sClamp [[sampler(1)]]) {
     Surface s;
     float3 baked = 0.0;
@@ -466,15 +562,17 @@ fragment float4 fs_scene(VOut in [[stage_in]], constant Frame& F [[buffer(1)]], 
     }
     // moon (hidden behind the clouds: faint, until lightning boosts it)
     c += directLight(s, s.n, V, F.moonDir.xyz, F.moonCol.rgb * moonShadow(in.pw, Ng, F, moonShadowMap));
+    if (F.strike.w > 0.01) { float3 Ld = F.strike.xyz - in.pw; float d2 = dot(Ld, Ld);
+        c += directLight(s, s.n, V, Ld * rsqrt(d2), float3(0.62, 0.69, 1.0) * F.strike.w / max(d2, 0.01)); }
     if (F.occ.z > 0.5 && F.occ.z < 3.5) {                          // debug views (TEMPLE_DEBUG)
         if (F.occ.z < 1.5) return float4(float3(pointShadow(0, in.pw, Ng, F, brzShadow, in.pos.xy)), 1.0) * 0.3;
         if (F.occ.z < 2.5) return float4(float3(bowl), 1.0) * 0.3;
         return float4(float3(moonShadow(in.pw, Ng, F, moonShadowMap)), 1.0) * 0.3;
     }
     float dist = distance(in.pw, F.camPos.xyz);
-    if (D.kind == K_LAND) return float4(mix(c, F.fog.rgb, 1.0 - exp(-max(dist - 80.0, 0.0) * 0.0022)), 1.0);   // silhouettes in the storm
-    float d = dist * F.fog.w;
-    return float4(mix(F.fog.rgb, c, exp(-d * d)), 1.0);
+    float4 I = fogAt(in.pw, in.pos.xy, F, fogG);                    // colour * T + S (v11 scene.fogNode)
+    if (D.kind == K_LAND) return float4(mix(c * I.w + I.xyz, F.fog.rgb * I.w + I.xyz, 1.0 - exp(-max(dist - 80.0, 0.0) * 0.0022)), 1.0);
+    return float4(c * I.w + I.xyz, 1.0);
 }
 
 
@@ -560,7 +658,7 @@ vertex GOut vs_grass(uint vid [[vertex_id]], uint iid [[instance_id]], const dev
     return o;
 }
 
-fragment float4 fs_grass(GOut in [[stage_in]], constant Frame& F [[buffer(1)]]) {
+fragment float4 fs_grass(GOut in [[stage_in]], constant Frame& F [[buffer(1)]], texture3d<float> fogG [[texture(FOG_SLOT)]]) {
     float wet = F.lmGain.w;
     float3 tuft = mix(in.gc, in.gc * float3(1.25, 1.12, 0.8), in.dry * 0.5);
     Surface s;
@@ -573,8 +671,9 @@ fragment float4 fs_grass(GOut in [[stage_in]], constant Frame& F [[buffer(1)]]) 
         c += directLight(s, s.n, V, Ld * rsqrt(d2), F.brzCol[i].rgb / max(d2, 0.01));
     }
     c += directLight(s, s.n, V, F.moonDir.xyz, F.moonCol.rgb);
-    float d = distance(in.pw, F.camPos.xyz) * F.fog.w;
-    return float4(mix(F.fog.rgb, c, exp(-d * d)), 1.0);
+    if (F.strike.w > 0.01) { float3 Ld = F.strike.xyz - in.pw; float d2 = dot(Ld, Ld); c += directLight(s, s.n, V, Ld * rsqrt(d2), float3(0.62, 0.69, 1.0) * F.strike.w / max(d2, 0.01)); }
+    float4 I = fogAt(in.pw, in.pos.xy, F, fogG);
+    return float4(c * I.w + I.xyz, 1.0);
 }
 
 
@@ -585,7 +684,7 @@ vertex SkyOut vs_sky(uint vid [[vertex_id]]) {
     float2 p = float2((vid << 1) & 2, vid & 2) * 2.0 - 1.0;
     SkyOut o; o.pos = float4(p, 0.0, 1.0); o.ndc = p; return o;       // depth 0 = infinitely far (reverse Z)
 }
-fragment float4 fs_sky(SkyOut in [[stage_in]], constant Frame& F [[buffer(1)]]) {
+fragment float4 fs_sky(SkyOut in [[stage_in]], constant Frame& F [[buffer(1)]], texture3d<float> fogG [[texture(FOG_SLOT)]]) {
     float4 w = F.invViewProj * float4(in.ndc, 1.0, 1.0);
     float3 d = normalize(w.xyz / w.w - F.camPos.xyz);
     float3 col = mix(float3(0.0232, 0.0331, 0.0570), float3(0.0021, 0.0030, 0.0052), smoothstep(0.0, 0.55, d.y));   // #2a3444 -> #070a10
@@ -596,21 +695,24 @@ fragment float4 fs_sky(SkyOut in [[stage_in]], constant Frame& F [[buffer(1)]]) 
     float cloud = smoothstep(0.32, 0.8, c1 * 0.65 + c2 * 0.5);
     float3 cloudCol = mix(float3(0.012, 0.015, 0.022), float3(0.07, 0.085, 0.115), c2);
     col = mix(col, cloudCol, cloud * smoothstep(-0.05, 0.12, d.y));
-    return float4(mix(F.fog.rgb, col, smoothstep(-0.03, 0.2, d.y)), 1.0);
+    float fl = pow(max(dot(d, F.flashDir.xyz), 0.0), 5.0);           // lightning lights the clouds from the channel's side
+    col += float3(0.55, 0.62, 0.85) * F.rain.y * (fl * 2.2 + 0.12) * (cloud * 1.2 + 0.35);
+    float4 I = fogFar(in.pos.xy, F, fogG);                          // veiled like the farthest ground (80 m)
+    return float4(mix(F.fog.rgb, col, smoothstep(-0.03, 0.2, d.y)) * I.w + I.xyz, 1.0);
 }
 
 // ================= flames (v11 Phase 5.3): the Blender fire simulation as a looping flipbook, two billboards per brazier =================
 struct Flame { float4 pos; float4 size; float4 anim; };   // pos xyz; size w,h; anim: phase, speed, fire signal
-struct FOut { float4 pos [[position]]; float2 uv; float phase; float speed; float fl; };
+struct FOut { float4 pos [[position]]; float2 uv; float phase; float speed; float fl; float vz; };
 vertex FOut vs_flame(uint vid [[vertex_id]], uint iid [[instance_id]], constant Flame* fl [[buffer(0)]], constant Frame& F [[buffer(1)]]) {
     Flame f = fl[iid];
     float2 q = float2(vid & 1, vid >> 1);                           // triangle strip 0..3
     float3 toCam = F.camPos.xyz - f.pos.xyz; float3 side = normalize(float3(toCam.z, 0.0, -toCam.x));   // turns about the vertical
     float3 P = f.pos.xyz + side * (q.x - 0.5) * f.size.x + float3(0, 1, 0) * (q.y - 0.5) * f.size.y;
-    FOut o; o.pos = F.viewProj * float4(P, 1.0); o.uv = q; o.phase = f.anim.x; o.speed = f.anim.y; o.fl = f.anim.z; return o;
+    FOut o; o.pos = F.viewProj * float4(P, 1.0); o.vz = -(F.view * float4(P, 1.0)).z; o.uv = q; o.phase = f.anim.x; o.speed = f.anim.y; o.fl = f.anim.z; return o;
 }
 constant float4 FB = float4(8.0, 8.0, 64.0, 24.0);                 // cols, rows, frames, fps (fire_flipbook.json)
-fragment float4 fs_flame(FOut in [[stage_in]], constant Frame& F [[buffer(1)]], texture2d<float> fb [[texture(0)]]) {
+fragment float4 fs_flame(FOut in [[stage_in]], constant Frame& F [[buffer(1)]], texture2d<float> fb [[texture(0)]], texture3d<float> fogG [[texture(FOG_SLOT)]]) {
     constexpr sampler s(filter::linear, address::clamp_to_edge);
     float hs = in.fl * 0.35 + 0.7;                                  // a flare stretches the flames
     float y = in.uv.y / hs, x = in.uv.x - F.flame.x * y * y * 0.12;   // the wind bends the tips
@@ -625,7 +727,8 @@ fragment float4 fs_flame(FOut in [[stage_in]], constant Frame& F [[buffer(1)]], 
     c = mix(c, float3(0.95, 0.25, 0.02), smoothstep(0.25, 0.5, tt));
     c = mix(c, float3(1.0, 0.62, 0.12), smoothstep(0.5, 0.75, tt));
     c = mix(c, float3(1.0, 0.82, 0.42), smoothstep(0.75, 1.0, tt));
-    return float4(max(c * 1.5 * inside, 0.0), 0.0);
+    float T = fogG.sample(sampler(filter::linear, address::clamp_to_edge), float3(in.pos.x / F.screen.x, 1.0 - in.pos.y / F.screen.y, saturate(log(max(in.vz, FNEAR) / FNEAR) / log(FFAR / FNEAR)))).w;
+    return float4(max(c * 1.5 * inside, 0.0) * T, 0.0);
 }
 
 
@@ -635,7 +738,7 @@ fragment float4 fs_flame(FOut in [[stage_in]], constant Frame& F [[buffer(1)]], 
 // scattering) or in lightning; hidden under the architraves (rain shelter map). Splashes: every near drop splashes where and
 // when it reaches the surface below it (fine relief or stone tops): a crown of spikes, droplets in arcs, a spreading ring.
 struct RainLayer { float B; float H; float yOff; float layer; };   // box size, height, offset below the camera, 0 near / 1 far
-struct ROut { float4 pos [[position]]; float2 q; float3 col [[flat]]; float seed [[flat]]; float pr [[flat]]; };
+struct ROut { float4 pos [[position]]; float2 q; float3 col [[flat]]; float seed [[flat]]; float pr [[flat]]; float vz; };
 
 static float3 dropCenter(float4 sd, constant Frame& F, constant RainLayer& R, float t, thread float& ftOut) {
     float S = sd.w * 9.0;                                           // 6-12 m/s
@@ -680,13 +783,14 @@ vertex ROut vs_rain(uint vid [[vertex_id]], uint iid [[instance_id]], const devi
     } else lit = rainLit(C, F);
     float fade = R.layer < 0.5 ? smoothstep(0.6, 2.0, dist) * (1.0 - smoothstep(R.B * 0.3, R.B * 0.5, dist))
                                : smoothstep(13.0, 18.0, dist) * (1.0 - smoothstep(55.0, 70.0, dist));
-    ROut o; o.pos = F.viewProj * float4(P, 1.0); o.q = q;
+    ROut o; o.pos = F.viewProj * float4(P, 1.0); o.vz = -(F.view * float4(P, 1.0)).z; o.q = q;
     o.col = (float3(1.0, 0.55, 0.25) * lit + float3(0.55, 0.62, 0.75) * (F.rain.y * 2.2 + 0.05)) * fade * sheltered(C, F, occ) * F.rain.x * 0.7;
     o.seed = 0.0; o.pr = 0.0;
     return o;
 }
-fragment float4 fs_rain(ROut in [[stage_in]]) {
-    return float4(in.col * (1.0 - abs(in.q.x)) * sin(in.q.y * 3.14159), 0.0);
+fragment float4 fs_rain(ROut in [[stage_in]], constant Frame& F [[buffer(1)]], texture3d<float> fogG [[texture(FOG_SLOT)]]) {
+    float fogT = fogG.sample(sampler(filter::linear, address::clamp_to_edge), float3(in.pos.x / F.screen.x, 1.0 - in.pos.y / F.screen.y, saturate(log(max(in.vz, FNEAR) / FNEAR) / log(FFAR / FNEAR)))).w;
+    return float4(in.col * (1.0 - abs(in.q.x)) * sin(in.q.y * 3.14159) * fogT, 0.0);
 }
 
 constant float SPL_DUR = 0.13;
@@ -723,11 +827,12 @@ vertex ROut vs_splash(uint vid [[vertex_id]], uint iid [[instance_id]], const de
         float r = 0.075 * sd.w * active;
         P = C + float3(q.x * r, 0.0, (q.y * 2.0 - 1.0) * r);
     }
-    o.pos = F.viewProj * float4(P, 1.0);
+    o.pos = F.viewProj * float4(P, 1.0); o.vz = -(F.view * float4(P, 1.0)).z;
     return o;
 }
 static float shash(float sd, float k) { return fract(sin(sd * (12.9898 + k * 7.31)) * 43758.5453); }
-fragment float4 fs_crown(ROut in [[stage_in]]) {
+fragment float4 fs_crown(ROut in [[stage_in]], constant Frame& F [[buffer(1)]], texture3d<float> fogG [[texture(FOG_SLOT)]]) {
+    float fogT = fogG.sample(sampler(filter::linear, address::clamp_to_edge), float3(in.pos.x / F.screen.x, 1.0 - in.pos.y / F.screen.y, saturate(log(max(in.vz, FNEAR) / FNEAR) / log(FFAR / FNEAR)))).w;
     float cx = in.q.x, cy = in.q.y, pr = in.pr, sd = in.seed;
     float crown = 0.0, rim = pr * 0.55 + 0.1;
     for (int k = 0; k < 8; k++) {
@@ -743,12 +848,13 @@ fragment float4 fs_crown(ROut in [[stage_in]]) {
         float h = saturate(dot(ap, ab) / max(dot(ab, ab), 1e-5));
         drops = max(drops, smoothstep(0.035, 0.0, length(ap - ab * h)) * (py > 0.0 ? 1.0 : 0.0));
     }
-    return float4(in.col * max(crown * 0.8, drops) * (1.0 - pr * 0.5), 0.0);
+    return float4(in.col * max(crown * 0.8, drops) * (1.0 - pr * 0.5) * fogT, 0.0);
 }
-fragment float4 fs_ring(ROut in [[stage_in]]) {
+fragment float4 fs_ring(ROut in [[stage_in]], constant Frame& F [[buffer(1)]], texture3d<float> fogG [[texture(FOG_SLOT)]]) {
+    float fogT = fogG.sample(sampler(filter::linear, address::clamp_to_edge), float3(in.pos.x / F.screen.x, 1.0 - in.pos.y / F.screen.y, saturate(log(max(in.vz, FNEAR) / FNEAR) / log(FFAR / FNEAR)))).w;
     float pr = in.pr, r = length(float2(in.q.x, in.q.y * 2.0 - 1.0)), rr = pr * 0.85 + 0.1;
     float ring = smoothstep(0.09, 0.0, abs(r - rr)) * (1.0 - pr) + smoothstep(0.5, 0.0, r) * 0.25 * max(1.0 - pr * 2.0, 0.0);
-    return float4(in.col * ring, 0.0);
+    return float4(in.col * ring * fogT, 0.0);
 }
 
 
@@ -811,15 +917,15 @@ static float partShape(POut in, constant PParams& P) {
     float r = length(in.uv - 0.5) * 2.0;
     return in.col.w * pow(saturate(1.0 - r), P.falloff) * smoothstep(0.4, 2.0, in.viewZ);
 }
-fragment float4 fs_part_lit(POut in [[stage_in]], constant PParams& P [[buffer(0)]], constant Frame& F [[buffer(1)]]) {
+fragment float4 fs_part_lit(POut in [[stage_in]], constant PParams& P [[buffer(0)]], constant Frame& F [[buffer(1)]], texture3d<float> fogG [[texture(FOG_SLOT)]]) {
     float op = partShape(in, P);
-    float d = in.viewZ * F.fog.w;
-    float3 col = mix(F.fog.rgb, in.col.rgb * (1.0 + F.rain.y * 1.4), exp(-d * d));   // lit sprites take the fog, brighten in lightning
+    float4 I = fogG.sample(sampler(filter::linear, address::clamp_to_edge), float3(in.pos.x / F.screen.x, 1.0 - in.pos.y / F.screen.y, saturate(log(max(in.viewZ, FNEAR) / FNEAR) / log(FFAR / FNEAR))));
+    float3 col = in.col.rgb * (1.0 + F.rain.y * 1.4) * I.w + I.xyz;    // lit sprites take the fog, brighten in lightning
     return float4(col, op);
 }
-fragment float4 fs_part_add(POut in [[stage_in]], constant PParams& P [[buffer(0)]], constant Frame& F [[buffer(1)]]) {
+fragment float4 fs_part_add(POut in [[stage_in]], constant PParams& P [[buffer(0)]], constant Frame& F [[buffer(1)]], texture3d<float> fogG [[texture(FOG_SLOT)]]) {
     float op = partShape(in, P);
-    float d = in.viewZ * F.fog.w; op *= exp(-d * d);
+    op *= fogG.sample(sampler(filter::linear, address::clamp_to_edge), float3(in.pos.x / F.screen.x, 1.0 - in.pos.y / F.screen.y, saturate(log(max(in.viewZ, FNEAR) / FNEAR) / log(FFAR / FNEAR)))).w;
     float3 col = in.col.rgb;
     if (P.cool > 0.5) {                                                 // sparks cool down, each at its own rate
         float tp = in.temp;
@@ -829,6 +935,27 @@ fragment float4 fs_part_add(POut in [[stage_in]], constant PParams& P [[buffer(0
         col = c * in.col.x; op *= smoothstep(0.02, 0.2, tp);
     }
     return float4(col * op, 0.0);
+}
+
+
+// ================= lightning channel (v11 Phase 6): camera-facing ribbons, white-hot core and bluish halo =================
+struct Seg { float4 a; float4 b; };                               // a.w appearance time, b.w width (1 = main channel)
+struct Bolt { float t; float stroke; float lead; float on; };
+struct BOut { float4 pos [[position]]; float side; float tA [[flat]]; float w [[flat]]; };
+vertex BOut vs_bolt(uint vid [[vertex_id]], uint iid [[instance_id]], const device Seg* segs [[buffer(0)]], constant Frame& F [[buffer(1)]]) {
+    Seg sg = segs[iid];
+    float side = (vid & 1) ? 1.0 : -1.0, along = (vid >> 1) ? 1.0 : 0.0;
+    float3 a = sg.a.xyz, b = sg.b.xyz, pos = mix(a, b, along), dir = normalize(b - a), toCam = normalize(F.camPos.xyz - pos);
+    float width = sg.b.w * 0.11 + distance(F.camPos.xyz, pos) * 0.0011;   // a thin channel, a minimum width on screen
+    BOut o; o.pos = F.viewProj * float4(pos + normalize(cross(dir, toCam)) * side * width, 1.0);
+    o.side = side; o.tA = sg.a.w; o.w = sg.b.w; return o;
+}
+fragment float4 fs_bolt(BOut in [[stage_in]], constant Bolt& B [[buffer(0)]]) {
+    float s = in.side, core = exp(-28.0 * s * s), halo = exp(-2.5 * s * s);
+    float seen = B.t >= in.tA ? 1.0 : 0.0, mainC = in.w > 0.9 ? 1.0 : 0.0;
+    float tip = exp(-(B.t - in.tA) * 35.0);                          // the newest steps glow brightest
+    float I = seen * (B.lead * (in.w * 0.2 + tip * 1.1) + B.stroke * mix(0.18, 1.0, mainC));
+    return float4((float3(1.0, 0.98, 1.0) * core * 2.2 + float3(0.45, 0.58, 1.0) * halo * 0.9) * I, 0.0);
 }
 
 // ================= bloom (v11: three.js BloomNode, strength 0.55, radius 0.6, threshold 0.9) =================
@@ -881,7 +1008,7 @@ static float3 acesTone(float3 c, float exposure) {
     const float3x3 outM = float3x3(float3(1.60475, -0.10208, -0.00327), float3(-0.53108, 1.10813, -0.07276), float3(-0.07367, -0.00605, 1.07602));
     return toSRGB(saturate(outM * rrtOdt(inM * c)));
 }
-struct Post { float exposure; float bloom; float aspect; float time; float debug; float pad0; float pad1; float pad2; };
+struct Post { float exposure; float bloom; float aspect; float time; float debug; float flash; float pad1; float pad2; };
 static bool badf(float3 v) { uint3 b = as_type<uint3>(v) & 0x7f800000u; return any(b == 0x7f800000u); }   // NaN or Inf, robust to fast math
 // Scene + bloom, ACES, then the v11 grade on the sRGB image: slight chromatic aberration, desaturation, cool tint, lifted
 // blue shadows, contrast, vignette, grain. The target is not sRGB: the grade's output is written as is.
@@ -903,6 +1030,7 @@ fragment float4 fs_tonemap(FsOut in [[stage_in]], texture2d<float> hdr [[texture
     col *= float3(0.97, 1.0, 1.05);
     col += float3(0.0, 0.006, 0.018) * (1.0 - smoothstep(0.0, 0.4, l));
     col = (col - 0.5) * 1.07 + 0.5;
+    col += P.flash * 0.05;
     col *= 1.0 - smoothstep(0.18, 0.95, r2) * 0.62;
     float n = fract(sin(dot(u * 1371.3, float2(12.9898, 78.233)) + P.time * 3.17) * 43758.5453);
     col += (n - 0.5) * 0.045;

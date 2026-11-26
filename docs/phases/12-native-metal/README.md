@@ -163,3 +163,15 @@ Systems and emitters as v11 (particle density 10): sparks from the coal bed (a f
 **Not ported:** soft particles (depth fade against the scene; v11 used it on smoke and mist). The v04 particle flames and the v06 splashes are not used by v11 and were left out.
 
 **Cost.** Brazier shot 12.5 → 15.7 ms, wide 12.9 → 16.5 ms (2560×1440): mostly the mist banks, 16-32 m sprites that cover the screen several times over (alpha blending at full resolution). To revisit: half-resolution transparency, or mist folded into the volumetric fog (12.5c). Wave shot with 5 ruptures: 9.2 ms, physics 0.37 ms average.
+
+## 12.5c Volumetric fog and lightning
+
+**Froxel fog** (v11 Phase 7.2, Wronski 2014, Hillaire 2015): the same 128 × 72 × 64 grid from 0.5 to 80 m (exponential slices), height fog plus a veil, the local rain mist around the stones, the dense ring at the world's edge; in-scattering from the two braziers (Henyey-Greenstein, g 0.35) with visibility marched through the baked occupancy grid of the temple (`occ3d.png`, 100 × 30 × 100 voxels of 0.4 m: shafts between the columns), from the lightning, and an ambient term; temporal reprojection with a golden-ratio depth jitter (12 % new, 50 % during a flash); front-to-back energy-conserving integration per column. Two compute passes, then every material reads the grid: colour × T + S, the additive ones × T, the sky at the far end.
+
+**What Metal changes.** v11 read the fog per vertex on the ground (16-sampler limit); here every surface reads it per pixel, ground included.
+
+**Lightning** (v11 Phase 6): stepped leader with branches growing down in 0.25 s (fast high, slow near the ground), return stroke and 2-4 restrikes; ribbons with a white-hot core and a bluish halo. The flash turns the hidden moon into the flash light (intensity 0.08 + 9 × flash, colour to `#e6ecff`) coming from the channel's direction, with its shadows (the moon's static shadow map is redrawn when its direction changes), raises the sky light, lights the clouds on the channel's side, the rain, the fog and the grade. Every ~20 s the temple is struck on one of its highest capitals: at the return stroke, a light at the impact (250, `#cfd8ff`, decaying), 138 chips, 40 sparks, steam and dark smoke, a dust burst, and a scorch on the stone (Lichtenberg-like burn, white-hot then black, kept until reset, up to 20). Keys `L` and `T`; `TEMPLE_NOLIGHTNING=1` for measurements.
+
+**Not ported:** the thunder (audio) and the camera shake.
+
+**Measurements** (2560×1440, vsync, lightning off for stable numbers): rain 113.1 FPS / 8.6 ms, brazier 84.0 FPS / 11.8 ms, wide 76.5 FPS / 13.0 ms, stone 84.0 FPS / 11.8 ms, low 96.5 FPS / 10.2 ms, field 97.2 FPS / 10.1 ms, plaza 116.4 FPS / 7.9 ms, wave 107.8 FPS / 9.0 ms.

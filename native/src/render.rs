@@ -20,8 +20,16 @@ type Buf = Retained<ProtocolObject<dyn MTLBuffer>>;
 struct Frame {
     view_proj: Mat4, cam_pos: Vec4, lm_k: [Vec4; 6], lmu: Vec4, lm_gain: Vec4, braz_tint: Vec4, hemi_sky: Vec4, hemi_ground: Vec4, fog: Vec4, occ: Vec4,
     brz_pos: [Vec4; 2], brz_shadow: [Vec4; 2], brz_col: [Vec4; 2], bowl_src: [Vec4; 2], bowl_lip: [Vec4; 2], moon_dir: Vec4, moon_col: Vec4, moon_vp: Mat4, face_vp: [Mat4; 12],
-    inv_view_proj: Mat4, flame: Vec4, rain: Vec4, view: Mat4, proj: Mat4,
+    inv_view_proj: Mat4, flame: Vec4, rain: Vec4, view: Mat4, proj: Mat4, screen: Vec4, flash_dir: Vec4, strike: Vec4,
 }
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct BoltU { t: f32, stroke: f32, lead: f32, on: f32 }
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct VFParams { inv_proj: Mat4, cam_world: Mat4, prev_view_proj: Mat4, prev_view: Mat4, hfog: Vec4, misc: Vec4, amb: Vec4, flash: Vec4, occ0: Vec4, occ_n: Vec4 }
 
 /// GPU side of a particle system: staging (shared) and the ring (private).
 struct PartGpu { stage: Buf, a: Buf, b: Buf, c: Buf, d: Buf }
@@ -69,7 +77,7 @@ struct Caster { draw: usize, center: Vec3, radius: f32 }
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct Damage { n: i32, pad: [i32; 3], pts: [Vec4; 96] }
+struct Damage { n: i32, ns: i32, pad: [i32; 2], pts: [Vec4; 96], scorch: [Vec4; 20] }
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -144,6 +152,22 @@ pub struct Renderer {
     drips: Vec<Vec3>,
     mist_timer: f32,
     bursts: [bool; 2],
+    // volumetric fog (12.5c)
+    occ3d: Tex,
+    fog_scat: [Tex; 2],
+    fog_integ: Tex,
+    fog_k: [Retained<ProtocolObject<dyn MTLComputePipelineState>>; 2],
+    fog_ping: usize,
+    fog_frame: u32,
+    fog_prev: Option<(Mat4, Mat4)>,
+    pub flash: Vec4,
+    bolt_pso: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    bolt_segs: Buf,
+    bolt_n: usize,
+    bolt_u: BoltU,
+    hemi_base: (Vec4, Vec4),
+    moon_dir_last: Vec3,
+    scorches: Vec<(Vec3, f32)>,       // position, age
     last_time: f32,
     frame_no: u64,
     hdr: Option<Tex>,
@@ -363,6 +387,33 @@ impl Renderer {
         let part_pso = [lit_pso, additive("vs_part", "fs_part_add")];
         let dj: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(format!("{assets}/drips.json")).expect("drips.json")).expect("json");
         let drips: Vec<Vec3> = dj["points"].as_array().unwrap().iter().map(|q| Vec3::new(q[0].as_f64().unwrap() as f32, q[1].as_f64().unwrap() as f32, q[2].as_f64().unwrap() as f32)).collect();
+        // ---- volumetric fog (v11 Phase 7.2): baked occupancy of the temple, ping-pong scattering, integrated grid ----
+        let occ3d = {
+            let img = image::open(format!("{assets}/occ3d.png")).expect("occ3d.png").to_luma8();
+            let (nx, ny, nz) = (100usize, 30usize, 100usize);
+            assert_eq!(img.dimensions(), (nx as u32, (ny * nz) as u32));
+            unsafe {
+                let d = MTLTextureDescriptor::new();
+                d.setTextureType(MTLTextureType::Type3D); d.setPixelFormat(MTLPixelFormat::R8Unorm);
+                d.setWidth(nx); d.setHeight(nz); d.setDepth(ny); d.setUsage(MTLTextureUsage::ShaderRead);
+                let t = dev.newTextureWithDescriptor(&d).expect("occ3d");
+                let region = MTLRegion { origin: MTLOrigin { x: 0, y: 0, z: 0 }, size: MTLSize { width: nx, height: nz, depth: ny } };
+                t.replaceRegion_mipmapLevel_slice_withBytes_bytesPerRow_bytesPerImage(region, 0, 0, NonNull::new(img.as_raw().as_ptr() as *mut c_void).unwrap(), nx, nx * nz);
+                t
+            }
+        };
+        let vol = || unsafe {
+            let d = MTLTextureDescriptor::new();
+            d.setTextureType(MTLTextureType::Type3D); d.setPixelFormat(MTLPixelFormat::RGBA16Float);
+            d.setWidth(128); d.setHeight(72); d.setDepth(64);
+            d.setUsage(MTLTextureUsage::ShaderRead | MTLTextureUsage::ShaderWrite); d.setStorageMode(MTLStorageMode::Private);
+            dev.newTextureWithDescriptor(&d).expect("froxels")
+        };
+        let fog_scat = [vol(), vol()];
+        let fog_integ = vol();
+        let fog_k = [pk("fog_light"), pk("fog_integrate")];
+        let bolt_pso = additive("vs_bolt", "fs_bolt");
+        let bolt_segs = unsafe { dev.newBufferWithLength_options(8192 * 32, MTLResourceOptions::StorageModeShared) }.expect("bolt");
         let ds = |cmp: MTLCompareFunction| unsafe { let d = MTLDepthStencilDescriptor::new(); d.setDepthCompareFunction(cmp); d.setDepthWriteEnabled(false); dev.newDepthStencilStateWithDescriptor(&d).expect("depth state") };
         let sky_depth_state = ds(MTLCompareFunction::Always);
         let flame_depth_state = ds(MTLCompareFunction::Greater);
@@ -438,7 +489,7 @@ impl Renderer {
             moon_vp: ortho(-42.0, 42.0, -42.0, 42.0, 1.0, 180.0) * look_at(Vec3::new(-42.0, 52.0, 22.0), Vec3::ZERO, Vec3::Y),
             face_vp: [Mat4::IDENTITY; 12],
             inv_view_proj: Mat4::IDENTITY, flame: Vec4::new(1.125, 0.0, 0.0, 0.0),   // v11 WIND_U = wind.x * 0.25
-            rain: Vec4::new(RAIN_LEVEL, 0.0, 0.0, 0.0), view: Mat4::IDENTITY, proj: Mat4::IDENTITY,
+            rain: Vec4::new(RAIN_LEVEL, 0.0, 0.0, 0.0), view: Mat4::IDENTITY, proj: Mat4::IDENTITY, screen: Vec4::ONE, flash_dir: Vec4::Y, strike: Vec4::ZERO,
         };
         let mut frame = frame;
         frame.occ.z = match std::env::var("TEMPLE_DEBUG").as_deref() { Ok("shadow") => 1.0, Ok("bowl") => 2.0, Ok("moon") => 3.0, Ok("nan") => 4.0, _ => 0.0 };
@@ -446,8 +497,9 @@ impl Renderer {
         let counts = [Kind::Temple, Kind::Loose, Kind::Terrain, Kind::Cliff, Kind::Brazier, Kind::Coals].map(|k| scene.meshes.iter().filter(|m| m.kind == k).count());
         let stats = format!("{{\"meshes\":{},\"vertices\":{},\"triangles\":{},\"temple\":{},\"loose\":{},\"terrain\":{},\"cliffs\":{},\"braziers\":{},\"coals\":{}}}",
             scene.meshes.len(), scene.vertices.len(), scene.indices.len() / 3, counts[0], counts[1], counts[2], counts[3], counts[4], counts[5]);
-        Renderer { device, scene_pso, tone_pso, tone_pso_capture, depth_state, s_rep, s_clamp, vb, ib, draws, textures, shadow_pso, moon_pso, shadow_depth_state, brz_shadow, moon_shadow, brz_static, moon_static, live_dynamic: false, damage: Damage { n: 0, pad: [0; 3], pts: [Vec4::ZERO; 96] }, local_centers: scene.meshes.iter().map(|m| m.local_center).collect(), radii: scene.meshes.iter().map(|m| m.radius).collect(), dyn_rocks: Vec::new(), rest_sig: 0, rest_frame: 0, trample, moon_dirty: true, brz_dirty: true, casters, fires, rng: Rng(0x9E3779B97F4A7C15),
-            sky_pso, flame_pso, sky_depth_state, flame_depth_state, flipbook, flames: Vec::new(), bloom_k, bloom: Vec::new(), rain_pso, rain_near, rain_far, rain_on: std::env::var("TEMPLE_NORAIN").is_err(), parts, part_gpu, part_k, part_pso, drips, mist_timer: -1.0, bursts: [false; 2],
+        Renderer { device, scene_pso, tone_pso, tone_pso_capture, depth_state, s_rep, s_clamp, vb, ib, draws, textures, shadow_pso, moon_pso, shadow_depth_state, brz_shadow, moon_shadow, brz_static, moon_static, live_dynamic: false, damage: Damage { n: 0, ns: 0, pad: [0; 2], pts: [Vec4::ZERO; 96], scorch: [Vec4::ZERO; 20] }, local_centers: scene.meshes.iter().map(|m| m.local_center).collect(), radii: scene.meshes.iter().map(|m| m.radius).collect(), dyn_rocks: Vec::new(), rest_sig: 0, rest_frame: 0, trample, moon_dirty: true, brz_dirty: true, casters, fires, rng: Rng(0x9E3779B97F4A7C15),
+            sky_pso, flame_pso, sky_depth_state, flame_depth_state, flipbook, flames: Vec::new(), bloom_k, bloom: Vec::new(), rain_pso, rain_near, rain_far, rain_on: std::env::var("TEMPLE_NORAIN").is_err(), parts, part_gpu, part_k, part_pso, drips, mist_timer: -1.0, bursts: [false; 2], occ3d, fog_scat, fog_integ, fog_k, fog_ping: 0, fog_frame: 0, fog_prev: None, flash: Vec4::new(0.0, 1.0, 0.0, 0.0),
+            bolt_pso, bolt_segs, bolt_n: 0, bolt_u: BoltU { t: 0.0, stroke: 0.0, lead: 0.0, on: 0.0 }, hemi_base: (Vec4::ZERO, Vec4::ZERO), moon_dir_last: Vec3::ZERO, scorches: Vec::new(),
             grass_pso, grass_fill, grass, blade_vb, blade_ib, fine_h, grass_on: std::env::var("TEMPLE_NOGRASS").is_err(), last_time: 0.0, frame_no: 0, hdr: None, depth: None, size: (0, 0), frame, exposure: 1.3, stats }
     }
 
@@ -698,8 +750,17 @@ impl Renderer {
         // impacts (v11 rupture, chip, dustBurst; particle density 10)
         const DUST_COL: [f32; 3] = [0.08, 0.078, 0.08];
         for &(p, sz, kind, ratio) in effects {
+            if kind == 3 {                                             // lightning on the temple (v11 impactBurst)
+                for _ in 0..40 { let v = Vec3::new(rand(-1.0, 1.0), rand(0.2, 1.3), rand(-1.0, 1.0)).normalize() * rand(3.0, 9.0);
+                    self.parts[EMBERS].emit(p, v, rand(0.5, 1.5), 0.012, 0.005, [1.0; 4], 0.0, rand(0.8, 2.5)); }
+                for i in 0..12 { let g = if i % 2 == 1 { [0.5, 0.5, 0.52, 0.3] } else { [0.16, 0.14, 0.12, 0.3] };
+                    self.parts[SMOKE].emit(p + Vec3::new(rand(-0.3, 0.3), rand(-0.4, 0.2), rand(-0.3, 0.3)), Vec3::new(rand(-0.3, 0.3), rand(0.6, 1.4), rand(-0.3, 0.3)), rand(1.5, 3.5), 0.3, 1.4, g, 0.0, 0.0); }
+                for _ in 0..138 { let v = Vec3::new(rand(-1.0, 1.0), rand(0.1, 1.2), rand(-1.0, 1.0)).normalize() * rand(2.0, 7.0); let k = rand(0.85, 1.1);
+                    self.parts[GRAVEL].emit(p, v, rand(1.2, 2.6), rand(0.025, 0.06), rand(0.02, 0.05), [0.48 * k, 0.45 * k, 0.41 * k, 1.0], 0.0, 0.0); }
+            }
+            let (p, sz) = if kind == 3 { (p - Vec3::new(0.0, 0.3, 0.0), 1.2) } else { (p, sz) };
             let s = if kind == 2 { sz * 2.5 } else { sz };
-            let big = kind < 2;
+            let big = kind < 2 || kind == 3;
             let nb = (25.0 + 45.0 * s).clamp(10.0, if big { 220.0 } else { 120.0 }); let n = (nb * 3.0) as usize;
             for _ in 0..n {
                 let a = rand(0.0, 6.283); let sp = rand(0.8, 3.5) * s.sqrt(); let k = rand(0.7, 1.1);
@@ -712,7 +773,7 @@ impl Renderer {
                     rand(0.07, 0.16) * 0.7, rand(0.05, 0.12) * 0.7, [0.08 * k, 0.075 * k, 0.07 * k, 1.0], 0.0, 0.0);
             }
             // fresh chips thrown from the impact (rupture: 60 / 20; chip: by force)
-            let chips = match kind { 0 => 60, 1 => 20, _ => ratio.clamp(6.0, 40.0).round() as usize };
+            let chips = match kind { 0 => 60, 1 => 20, 3 => 0, _ => ratio.clamp(6.0, 40.0).round() as usize };
             for _ in 0..chips {
                 let v = Vec3::new(rand(-1.0, 1.0), rand(0.1, 1.2), rand(-1.0, 1.0)).normalize() * rand(2.0, 7.0); let k = rand(0.85, 1.1);
                 self.parts[GRAVEL].emit(p, v, rand(1.2, 2.6), rand(0.025, 0.07), rand(0.02, 0.05), [0.48 * k, 0.45 * k, 0.41 * k, 1.0], 0.0, 0.0);
@@ -766,6 +827,67 @@ impl Renderer {
         }
     }
 
+    /// Froxel fog: light every froxel (with history from the previous camera), then integrate each column front to back.
+    fn encode_fog(&mut self, cb: &ProtocolObject<dyn MTLCommandBuffer>) {
+        let (view, proj) = (self.frame.view, self.frame.proj);
+        let (pv, pp) = self.fog_prev.unwrap_or((view, proj));
+        let jitter = (self.fog_frame as f32 * 0.618_034) % 1.0; self.fog_frame += 1;
+        let alpha = if self.fog_prev.is_none() { 1.0 } else if self.flash.w > 0.05 { 0.5 } else { 0.12 };   // lightning: little history
+        let v = VFParams {
+            inv_proj: proj.inverse(), cam_world: view.inverse(), prev_view_proj: pp * pv, prev_view: pv,
+            hfog: Vec4::new(0.025, 0.3, 0.0, 0.004), misc: Vec4::new(0.6, 0.08, 0.035, alpha),
+            amb: (self.frame.fog.truncate() / 0.9).extend(jitter), flash: self.flash,
+            occ0: Vec4::new(-20.0, -1.0, -20.0, 0.4), occ_n: Vec4::new(100.0, 30.0, 100.0, 0.0),
+        };
+        self.fog_prev = Some((view, proj));
+        let (dst, src) = (&self.fog_scat[self.fog_ping], &self.fog_scat[1 - self.fog_ping]);
+        unsafe {
+            let e = cb.computeCommandEncoder().unwrap();
+            e.setComputePipelineState(&self.fog_k[0]);
+            e.setBytes_length_atIndex(NonNull::from(&self.frame).cast(), std::mem::size_of::<Frame>(), 0);
+            e.setBytes_length_atIndex(NonNull::from(&v).cast(), std::mem::size_of::<VFParams>(), 1);
+            e.setTexture_atIndex(Some(&self.occ3d), 0); e.setTexture_atIndex(Some(src), 1); e.setTexture_atIndex(Some(dst), 2);
+            e.dispatchThreads_threadsPerThreadgroup(MTLSize { width: 128, height: 72, depth: 64 }, MTLSize { width: 8, height: 8, depth: 4 });
+            e.setComputePipelineState(&self.fog_k[1]);
+            e.setTexture_atIndex(Some(dst), 0); e.setTexture_atIndex(Some(&self.fog_integ), 1);
+            e.dispatchThreads_threadsPerThreadgroup(MTLSize { width: 128, height: 72, depth: 1 }, MTLSize { width: 16, height: 8, depth: 1 });
+            e.endEncoding();
+        }
+        self.fog_ping = 1 - self.fog_ping;
+    }
+
+    /// Lightning this frame: flash on the moon (which takes the channel's direction, with its shadows), sky, fog, rain, grade;
+    /// the channel's ribbons; the glow and the scorch at a temple impact.
+    pub fn apply_lightning(&mut self, l: &crate::lightning::Lightning, dt: f32) {
+        if self.hemi_base.0 == Vec4::ZERO { self.hemi_base = (self.frame.hemi_sky, self.frame.hemi_ground); }
+        let f = l.flash;
+        self.frame.rain.y = f;
+        let dir = l.light_dir();
+        self.frame.flash_dir = dir.extend(0.0);
+        let moon_col = srgb_to_linear(0x9db3e0).lerp(srgb_to_linear(0xe6ecff), f.clamp(0.0, 1.0));
+        self.frame.moon_col = (moon_col * (0.08 + f * 9.0)).extend(0.0);
+        if dir.distance(self.moon_dir_last) > 1e-4 {
+            self.moon_dir_last = dir;
+            self.frame.moon_dir = dir.extend(0.0);
+            self.frame.moon_vp = ortho(-42.0, 42.0, -42.0, 42.0, 1.0, 180.0) * look_at(dir * 60.0, Vec3::ZERO, if dir.y.abs() > 0.99 { Vec3::Z } else { Vec3::Y });
+            self.moon_dirty = true;                                   // the static moon map follows the new direction
+        }
+        let hk = (0.3 + f * 3.5) / 0.3;
+        self.frame.hemi_sky = self.hemi_base.0 * hk; self.frame.hemi_ground = self.hemi_base.1 * hk;
+        self.flash = dir.extend(f * 9.0);                             // fog: max(0, moon - 0.08)
+        self.frame.strike = l.glow_pos.extend(l.glow * 250.0);
+        self.bolt_u = BoltU { t: l.bolt[0], stroke: l.bolt[1], lead: l.bolt[2], on: l.bolt[3] };
+        if l.segs_dirty || self.bolt_n != l.segs.len() {
+            let n = l.segs.len().min(8192);
+            unsafe { std::ptr::copy_nonoverlapping(l.segs.as_ptr() as *const u8, self.bolt_segs.contents().as_ptr() as *mut u8, n * 32); }
+            self.bolt_n = n;
+        }
+        for &p in &l.impacts { self.scorches.push((p, 0.0)); if self.scorches.len() > 20 { self.scorches.remove(0); } }
+        for s in self.scorches.iter_mut() { s.1 += dt; }
+        self.damage.ns = self.scorches.len() as i32;
+        for (i, s) in self.scorches.iter().enumerate() { self.damage.scorch[i] = s.0.extend((-s.1 * 1.4).exp()); }
+    }
+
     /// Tufts drawn in the last completed frame, per layer.
     pub fn grass_counts(&self) -> Vec<u32> {
         self.grass.iter().map(|g| unsafe { *(g.args.contents().as_ptr() as *const u32).add(1) }).collect()
@@ -781,6 +903,7 @@ impl Renderer {
         self.frame.view_proj = proj * view;
         self.frame.inv_view_proj = (proj * view).inverse();
         self.frame.view = view; self.frame.proj = proj;
+        self.frame.screen = Vec4::new(w as f32, h as f32, 0.0, 0.0);
         self.frame.cam_pos = cam.pos.extend(time);
         let dt = (time - self.last_time).clamp(0.0, 0.1);
         self.last_time = time;
@@ -789,6 +912,7 @@ impl Renderer {
         self.frame_no += 1;
         if self.grass_on { self.encode_grass_fill(cb); }
         self.encode_particles_sim(cb, dt);
+        self.encode_fog(cb);
         let hdr = self.hdr.as_ref().unwrap();
         let depth = self.depth.as_ref().unwrap();
         unsafe {
@@ -820,6 +944,7 @@ impl Renderer {
             e.setFragmentTexture_atIndex(Some(&self.moon_shadow), self.textures.len() + 1);
             e.setFragmentSamplerState_atIndex(Some(&self.s_rep), 0);
             e.setFragmentSamplerState_atIndex(Some(&self.s_clamp), 1);
+            e.setFragmentTexture_atIndex(Some(&self.fog_integ), 24);
             // sky first, at infinite depth, without writing depth: the scene covers it
             e.setRenderPipelineState(&self.sky_pso);
             e.setDepthStencilState(Some(&self.sky_depth_state));
@@ -878,6 +1003,14 @@ impl Renderer {
                 }
             }
             self.encode_particles_draw(&e);
+            if self.bolt_n > 0 && self.bolt_u.on > 0.0 {
+                e.setRenderPipelineState(&self.bolt_pso);
+                e.setDepthStencilState(Some(&self.flame_depth_state));
+                e.setVertexBuffer_offset_atIndex(Some(&self.bolt_segs), 0, 0);
+                e.setVertexBytes_length_atIndex(fr, fsz, 1);
+                e.setFragmentBytes_length_atIndex(NonNull::from(&self.bolt_u).cast(), std::mem::size_of::<BoltU>(), 0);
+                e.drawPrimitives_vertexStart_vertexCount_instanceCount(MTLPrimitiveType::TriangleStrip, 0, 4, self.bolt_n);
+            }
             e.endEncoding();
             self.encode_bloom(cb, hdr);
 
@@ -890,7 +1023,7 @@ impl Renderer {
             e.setRenderPipelineState(if capture { &self.tone_pso_capture } else { &self.tone_pso });
             e.setFragmentTexture_atIndex(Some(hdr), 0);
             e.setFragmentTexture_atIndex(Some(&self.bloom[0]), 1);
-            let post = Post { exposure: self.exposure, bloom: if std::env::var("TEMPLE_NOBLOOM").is_ok() { 0.0 } else { 0.55 }, aspect: w as f32 / h as f32, time, debug: match std::env::var("TEMPLE_DEBUG").as_deref() { Ok("nan") => 1.0, Ok("hot") => 2.0, _ => 0.0 }, pad: [0.0; 3] };
+            let post = Post { exposure: self.exposure, bloom: if std::env::var("TEMPLE_NOBLOOM").is_ok() { 0.0 } else { 0.55 }, aspect: w as f32 / h as f32, time, debug: match std::env::var("TEMPLE_DEBUG").as_deref() { Ok("nan") => 1.0, Ok("hot") => 2.0, _ => 0.0 }, pad: [self.frame.rain.y, 0.0, 0.0] };
             e.setFragmentBytes_length_atIndex(NonNull::from(&post).cast(), std::mem::size_of::<Post>(), 0);
             e.drawPrimitives_vertexStart_vertexCount(MTLPrimitiveType::Triangle, 0, 3);
             e.endEncoding();

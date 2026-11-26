@@ -1,9 +1,10 @@
 //! Temple of the Storm — native Metal viewer (Phase 12).
 //! 12.1: window, CAMetalLayer, frame timing.  12.2: the Blender scene with its baked lighting, measurement shots.
-//! Keys: 1-8 measurement shots, B boulders, R reset, G grass, N rain, Esc quits.  Env: TEMPLE_ASSETS (folder), TEMPLE_SHOT (name), TEMPLE_CAPTURE (png path),
+//! Keys: 1-8 measurement shots, B boulders, R reset, L lightning, T strike the temple, G grass, N rain, Esc quits.  Env: TEMPLE_ASSETS (folder), TEMPLE_SHOT (name), TEMPLE_CAPTURE (png path),
 //! TEMPLE_EXIT_AFTER (seconds, prints a JSON summary).
 #![allow(unused_unsafe)]
 
+mod lightning;
 mod particles;
 mod physics;
 mod render;
@@ -39,7 +40,7 @@ const SHOTS: [(&str, [f32; 3], [f32; 3]); 8] = [
     ("wave", [16.0, 9.0, -16.0], [-1.0, 4.0, -33.0]),
 ];
 
-struct Gpu { queue: Retained<ProtocolObject<dyn MTLCommandQueue>>, layer: Retained<CAMetalLayer>, renderer: Renderer, physics: physics::Physics, scene: scene::Scene }
+struct Gpu { queue: Retained<ProtocolObject<dyn MTLCommandQueue>>, layer: Retained<CAMetalLayer>, renderer: Renderer, physics: physics::Physics, scene: scene::Scene, lightning: lightning::Lightning }
 
 #[derive(Default)]
 struct Stats { frames: u32, cpu_ms_sum: f64, gpu_ms_sum: f64, gpu_n: u32, window_start: Option<Instant>, total_frames: u64 }
@@ -60,6 +61,7 @@ struct App {
     phys_ms: f64,
     phys_peak: f64,
     capture_at: f64,
+    lightning_on: bool,
 }
 
 fn attach_layer(window: &Window, device: &ProtocolObject<dyn MTLDevice>) -> Retained<CAMetalLayer> {
@@ -118,7 +120,14 @@ impl App {
             rocks.extend(g.physics.frac.iter().map(|f| (f.mesh, g.physics.frac_model(f), f.r, scene::Kind::Frag, !f.frozen && !g.physics.world.bodies[f.body].is_sleeping())));
             g.renderer.set_rocks(&rocks);
             g.renderer.set_damage(&g.physics.damage);
-            let fx = std::mem::take(&mut g.physics.effects);
+            let mut fx = std::mem::take(&mut g.physics.effects);
+            let dtl = (cpu_ms / 1000.0).min(0.1) as f32;
+            if self.lightning_on {
+                let ph = &g.physics;
+                g.lightning.update(dtl, cam.pos, &|x, z| ph.height_at(x, z));
+                for &p in &g.lightning.impacts { fx.push((p, 1.2, 3, 0.0)); }
+                g.renderer.apply_lightning(&g.lightning, dtl);
+            }
             let ph = &g.physics;
             g.renderer.update_particles((cpu_ms / 1000.0).min(0.1) as f32, &fx, |x, z| ph.height_at(x, z));
             if g.physics.trample_dirty { g.renderer.set_trample(&g.physics.trample); g.physics.trample_dirty = false; }
@@ -188,7 +197,8 @@ impl ApplicationHandler for App {
         println!("{{\"physics_build_ms\":{:.0},\"loose\":{},\"lowered\":{}}}", phys_build, physics.loose.len(), physics.lowered);
         self.load_ms = t0.elapsed().as_secs_f64() * 1000.0;
         println!("{}", renderer.stats);
-        self.gpu = Some(Gpu { queue, layer, renderer, physics, scene: sc });
+        let lightning = lightning::Lightning::new(&sc);
+        self.gpu = Some(Gpu { queue, layer, renderer, physics, scene: sc, lightning });
         self.window = Some(window);
         self.resize();
         self.start = Instant::now();
@@ -212,6 +222,8 @@ impl ApplicationHandler for App {
                         match c.as_str() {
                             "g" => g.renderer.grass_on = !g.renderer.grass_on,
                             "n" => g.renderer.rain_on = !g.renderer.rain_on,
+                            "l" => { let ph = &g.physics; let cam = Vec3::from(SHOTS[self.shot].1); g.lightning.trigger(None, cam, &|x, z| ph.height_at(x, z)); }
+                            "t" => { let ph = &g.physics; let cam = Vec3::from(SHOTS[self.shot].1); g.lightning.strike_temple(cam, &|x, z| ph.height_at(x, z)); }
                             "b" => g.physics.release(3),
                             "r" => { g.physics.build(&g.scene); for l in &g.physics.loose { g.renderer.set_piece_model(l.mesh, g.physics.loose_model(l)); } }
                             _ => {}
@@ -237,7 +249,7 @@ fn main() {
     let shot = std::env::var("TEMPLE_SHOT").ok().and_then(|s| SHOTS.iter().position(|x| x.0 == s)).unwrap_or(2);
     let el = EventLoop::new().expect("event loop");
     let now = Instant::now();
-    let mut app = App { window: None, gpu: None, start: now, last: now, stats: Stats::default(), pending: None, exit_after, capture, shot, report: Vec::new(), load_ms: 0.0, tufts: Vec::new(), phys_ms: 0.0, phys_peak: 0.0, capture_at: std::env::var("TEMPLE_CAPTURE_AT").ok().and_then(|v| v.parse().ok()).unwrap_or(2.0) };
+    let mut app = App { window: None, gpu: None, start: now, last: now, stats: Stats::default(), pending: None, exit_after, capture, shot, report: Vec::new(), load_ms: 0.0, tufts: Vec::new(), phys_ms: 0.0, phys_peak: 0.0, lightning_on: std::env::var("TEMPLE_NOLIGHTNING").is_err(), capture_at: std::env::var("TEMPLE_CAPTURE_AT").ok().and_then(|v| v.parse().ok()).unwrap_or(2.0) };
     el.run_app(&mut app).expect("run");
     let r: Vec<_> = app.report.iter().skip(2).collect();
     if !r.is_empty() {
