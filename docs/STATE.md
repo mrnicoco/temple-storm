@@ -6,9 +6,9 @@ Short, living status of the project. Update it every time a phase starts or clos
 
 | | |
 |---|---|
-| Latest validated version | `v11-daybreak` (tag), folder `~/blender_bake_demo/temple_storm/v11_daybreak/` |
+| Latest validated version | `v12-native-metal` (tag), folder `~/blender_bake_demo/temple_storm/v12_native_metal/`; app in `native/`, release asset `TempleOfTheStorm-macOS-arm64-v12.zip` |
 | Phase in progress | None |
-| Next phase | None planned (see known limitations for follow-ups) |
+| Next phase | — |
 | Open decisions for the next phase | To be asked at the start of Phase 8 |
 | Public site | https://temple-storm.pages.dev (Cloudflare Pages project `temple-storm`, deployed from `site/` by `.github/workflows/deploy.yml`) |
 
@@ -28,6 +28,7 @@ Short, living status of the project. Update it every time a phase starts or clos
 | `v09-impacts-grass` | `temple_storm/v09_impacts_grass/` (published from `page/`) | `/v09-impacts-grass/` | `docs/phases/09-impacts-grass/README.md` |
 | `v10-showcase` | `temple_storm/v10_showcase/` (published from `page/`) | `/v10-showcase/` | `docs/phases/10-showcase/README.md` |
 | `v11-daybreak` | `temple_storm/v11_daybreak/` (published from `page/`) | `/v11-daybreak/` | `docs/phases/11-daybreak/README.md` |
+| `v12-native-metal` | `temple_storm/v12_native_metal/` + `native/` (macOS app, GitHub release) | `/v12-native-metal/` (download page) | `docs/phases/12-native-metal/README.md` |
 
 ## Decisions taken
 
@@ -60,6 +61,12 @@ Short, living status of the project. Update it every time a phase starts or clos
 | 2026-11-25 | 9 | Grass **20-50 cm with occasional tall tufts**; **temple frozen** (boulders chip and bounce, nothing topples); **no optimisation pass first** (grass directly). |
 | 2026-11-25 | 10 | Intro as **one continuous flight** (<45 s, no clipping); beyond the map **near hills and far mountains**; free camera (WASD, arrows) **stops against the temple's stones**, kept in the map and above the ground. |
 | 2026-11-25 | 11 | Day: **morning after the storm** (wet ground, puddles, lifting mist, clearing clouds); **~20 s sunrise** (night, pink dawn, day) and **sunset then storm** back; braziers **die out with rising smoke**; **calm by day** (no automatic lightning or waves); toggle in the menu and `Y`. |
+| 2026-11-25 | 12 | **Native port on Metal**, for maximum quality on this Mac (M1 Pro). Host **Rust + `objc2-metal`**, **Rapier native**; keep everything (effects and physics). |
+| 2026-11-25 | 12 | Code in **`native/` in this repository**, as Phase 12. **Xcode installed** (with GPU frame capture) once the user has freed disk space (12 GB free at start). |
+| 2026-11-25 | 12 | Real-time lights and shadows **moved before the grass** (from 12.5 to 12.3b): without them the native image could not be compared with v11. |
+| 2026-11-26 | 12 | Clean back-to-back measurements **dropped**: the orders of magnitude already measured are enough. |
+| 2026-11-26 | 12 | Public release: **downloadable macOS app**, built on this Mac. **Mac only**: the renderer is Metal; Windows and Linux would need a wgpu port; the v11 web version stays the cross-platform one. |
+| 2026-11-26 | 12 | Hosting: **Cloudflare R2** (free tier: 10 GB, free egress), else a GitHub release (the user will make the repository public later). **Ad-hoc signature** (first launch: right-click > Open). |
 
 ## Working setup
 
