@@ -172,6 +172,10 @@ pub struct Renderer {
     frame_no: u64,
     hdr: Option<Tex>,
     depth: Option<Tex>,
+    nrm: Option<Tex>,
+    ssr: Option<Tex>,
+    ssr_k: [Retained<ProtocolObject<dyn MTLComputePipelineState>>; 2],
+    pub ssr_on: bool,
     size: (usize, usize),
     frame: Frame,
     pub exposure: f32,
@@ -184,6 +188,7 @@ const FIRE_INTENSITY: f32 = 50.0;      // v11 LIGHT.fire
 const RAIN_LEVEL: f32 = 0.8;
 
 pub const HDR_FMT: MTLPixelFormat = MTLPixelFormat::RGBA16Float;
+pub const NRM_FMT: MTLPixelFormat = MTLPixelFormat::RGBA16Float;   // view normal + water mask (SSR)
 pub const OUT_FMT: MTLPixelFormat = MTLPixelFormat::BGRA8Unorm;   // the grade writes sRGB values itself (as v11)
 
 fn srgb_to_linear(hex: u32) -> Vec3 {
@@ -236,7 +241,7 @@ impl Renderer {
             d.setVertexFunction(Some(&func(vs)));
             d.setFragmentFunction(Some(&func(fs)));
             d.colorAttachments().objectAtIndexedSubscript(0).setPixelFormat(fmt);
-            if depth { d.setDepthAttachmentPixelFormat(MTLPixelFormat::Depth32Float); }
+            if depth { d.setDepthAttachmentPixelFormat(MTLPixelFormat::Depth32Float); d.colorAttachments().objectAtIndexedSubscript(1).setPixelFormat(NRM_FMT); }
             dev.newRenderPipelineStateWithDescriptor_error(&d).expect("pipeline")
         };
         let scene_pso = pso("vs_scene", "fs_scene", HDR_FMT, true);
@@ -287,6 +292,7 @@ impl Renderer {
             d.setVertexFunction(Some(&func("vs_grass")));
             d.setFragmentFunction(Some(&func("fs_grass")));
             d.colorAttachments().objectAtIndexedSubscript(0).setPixelFormat(HDR_FMT);
+            d.colorAttachments().objectAtIndexedSubscript(1).setPixelFormat(NRM_FMT);
             d.setDepthAttachmentPixelFormat(MTLPixelFormat::Depth32Float);
             dev.newRenderPipelineStateWithDescriptor_error(&d).expect("grass pipeline")
         };
@@ -342,6 +348,7 @@ impl Renderer {
             ca.setBlendingEnabled(true);                                  // additive (v11): no fog colour is added
             ca.setRgbBlendOperation(MTLBlendOperation::Add); ca.setSourceRGBBlendFactor(MTLBlendFactor::One); ca.setDestinationRGBBlendFactor(MTLBlendFactor::One);
             ca.setAlphaBlendOperation(MTLBlendOperation::Add); ca.setSourceAlphaBlendFactor(MTLBlendFactor::Zero); ca.setDestinationAlphaBlendFactor(MTLBlendFactor::One);
+            let c1 = d.colorAttachments().objectAtIndexedSubscript(1); c1.setPixelFormat(NRM_FMT); c1.setWriteMask(MTLColorWriteMask::None);
             d.setDepthAttachmentPixelFormat(MTLPixelFormat::Depth32Float);
             dev.newRenderPipelineStateWithDescriptor_error(&d).expect("flame pipeline")
         };
@@ -354,6 +361,7 @@ impl Renderer {
             ca.setBlendingEnabled(true);
             ca.setRgbBlendOperation(MTLBlendOperation::Add); ca.setSourceRGBBlendFactor(MTLBlendFactor::One); ca.setDestinationRGBBlendFactor(MTLBlendFactor::One);
             ca.setAlphaBlendOperation(MTLBlendOperation::Add); ca.setSourceAlphaBlendFactor(MTLBlendFactor::Zero); ca.setDestinationAlphaBlendFactor(MTLBlendFactor::One);
+            let c1 = d.colorAttachments().objectAtIndexedSubscript(1); c1.setPixelFormat(NRM_FMT); c1.setWriteMask(MTLColorWriteMask::None);
             d.setDepthAttachmentPixelFormat(MTLPixelFormat::Depth32Float);
             dev.newRenderPipelineStateWithDescriptor_error(&d).expect("additive pipeline")
         };
@@ -381,6 +389,7 @@ impl Renderer {
             ca.setBlendingEnabled(true);
             ca.setRgbBlendOperation(MTLBlendOperation::Add); ca.setSourceRGBBlendFactor(MTLBlendFactor::SourceAlpha); ca.setDestinationRGBBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
             ca.setAlphaBlendOperation(MTLBlendOperation::Add); ca.setSourceAlphaBlendFactor(MTLBlendFactor::Zero); ca.setDestinationAlphaBlendFactor(MTLBlendFactor::One);
+            let c1 = d.colorAttachments().objectAtIndexedSubscript(1); c1.setPixelFormat(NRM_FMT); c1.setWriteMask(MTLColorWriteMask::None);
             d.setDepthAttachmentPixelFormat(MTLPixelFormat::Depth32Float);
             dev.newRenderPipelineStateWithDescriptor_error(&d).expect("particle pipeline")
         };
@@ -413,6 +422,7 @@ impl Renderer {
         let fog_integ = vol();
         let fog_k = [pk("fog_light"), pk("fog_integrate")];
         let bolt_pso = additive("vs_bolt", "fs_bolt");
+        let ssr_k = [pk("ssr_trace"), pk("ssr_composite")];
         let bolt_segs = unsafe { dev.newBufferWithLength_options(8192 * 32, MTLResourceOptions::StorageModeShared) }.expect("bolt");
         let ds = |cmp: MTLCompareFunction| unsafe { let d = MTLDepthStencilDescriptor::new(); d.setDepthCompareFunction(cmp); d.setDepthWriteEnabled(false); dev.newDepthStencilStateWithDescriptor(&d).expect("depth state") };
         let sky_depth_state = ds(MTLCompareFunction::Always);
@@ -500,13 +510,15 @@ impl Renderer {
         Renderer { device, scene_pso, tone_pso, tone_pso_capture, depth_state, s_rep, s_clamp, vb, ib, draws, textures, shadow_pso, moon_pso, shadow_depth_state, brz_shadow, moon_shadow, brz_static, moon_static, live_dynamic: false, damage: Damage { n: 0, ns: 0, pad: [0; 2], pts: [Vec4::ZERO; 96], scorch: [Vec4::ZERO; 20] }, local_centers: scene.meshes.iter().map(|m| m.local_center).collect(), radii: scene.meshes.iter().map(|m| m.radius).collect(), dyn_rocks: Vec::new(), rest_sig: 0, rest_frame: 0, trample, moon_dirty: true, brz_dirty: true, casters, fires, rng: Rng(0x9E3779B97F4A7C15),
             sky_pso, flame_pso, sky_depth_state, flame_depth_state, flipbook, flames: Vec::new(), bloom_k, bloom: Vec::new(), rain_pso, rain_near, rain_far, rain_on: std::env::var("TEMPLE_NORAIN").is_err(), parts, part_gpu, part_k, part_pso, drips, mist_timer: -1.0, bursts: [false; 2], occ3d, fog_scat, fog_integ, fog_k, fog_ping: 0, fog_frame: 0, fog_prev: None, flash: Vec4::new(0.0, 1.0, 0.0, 0.0),
             bolt_pso, bolt_segs, bolt_n: 0, bolt_u: BoltU { t: 0.0, stroke: 0.0, lead: 0.0, on: 0.0 }, hemi_base: (Vec4::ZERO, Vec4::ZERO), moon_dir_last: Vec3::ZERO, scorches: Vec::new(),
-            grass_pso, grass_fill, grass, blade_vb, blade_ib, fine_h, grass_on: std::env::var("TEMPLE_NOGRASS").is_err(), last_time: 0.0, frame_no: 0, hdr: None, depth: None, size: (0, 0), frame, exposure: 1.3, stats }
+            grass_pso, grass_fill, grass, blade_vb, blade_ib, fine_h, grass_on: std::env::var("TEMPLE_NOGRASS").is_err(), last_time: 0.0, frame_no: 0, hdr: None, depth: None, nrm: None, ssr: None, ssr_k, ssr_on: std::env::var("TEMPLE_NOSSR").is_err(), size: (0, 0), frame, exposure: 1.3, stats }
     }
 
     fn ensure_targets(&mut self, w: usize, h: usize) {
         if self.size == (w, h) && self.hdr.is_some() { return; }
-        self.hdr = Some(target(&self.device, HDR_FMT, w, h, MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead, MTLStorageMode::Private));
-        self.depth = Some(target(&self.device, MTLPixelFormat::Depth32Float, w, h, MTLTextureUsage::RenderTarget, MTLStorageMode::Memoryless));
+        self.hdr = Some(target(&self.device, HDR_FMT, w, h, MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead | MTLTextureUsage::ShaderWrite, MTLStorageMode::Private));
+        self.depth = Some(target(&self.device, MTLPixelFormat::Depth32Float, w, h, MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead, MTLStorageMode::Private));
+        self.nrm = Some(target(&self.device, NRM_FMT, w, h, MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead, MTLStorageMode::Private));
+        self.ssr = Some(target(&self.device, HDR_FMT, (w / 2).max(1), (h / 2).max(1), MTLTextureUsage::ShaderRead | MTLTextureUsage::ShaderWrite, MTLStorageMode::Private));
         self.bloom = (1..=5).map(|k| target(&self.device, HDR_FMT, (w >> k).max(1), (h >> k).max(1), MTLTextureUsage::ShaderRead | MTLTextureUsage::ShaderWrite, MTLStorageMode::Private)).collect();
         self.size = (w, h);
     }
@@ -888,6 +900,24 @@ impl Renderer {
         for (i, s) in self.scorches.iter().enumerate() { self.damage.scorch[i] = s.0.extend((-s.1 * 1.4).exp()); }
     }
 
+    /// Screen-space reflections at half resolution, then mixed into the water by its mask.
+    fn encode_ssr(&self, cb: &ProtocolObject<dyn MTLCommandBuffer>) {
+        let (hdr, nrm, depth, ssr) = (self.hdr.as_ref().unwrap(), self.nrm.as_ref().unwrap(), self.depth.as_ref().unwrap(), self.ssr.as_ref().unwrap());
+        unsafe {
+            let e = cb.computeCommandEncoder().unwrap();
+            e.setComputePipelineState(&self.ssr_k[0]);
+            e.setBytes_length_atIndex(NonNull::from(&self.frame).cast(), std::mem::size_of::<Frame>(), 0);
+            e.setTexture_atIndex(Some(hdr), 0); e.setTexture_atIndex(Some(nrm), 1); e.setTexture_atIndex(Some(depth), 2); e.setTexture_atIndex(Some(ssr), 3);
+            e.dispatchThreads_threadsPerThreadgroup(MTLSize { width: ssr.width(), height: ssr.height(), depth: 1 }, MTLSize { width: 16, height: 16, depth: 1 });
+            e.setComputePipelineState(&self.ssr_k[1]);
+            e.setTexture_atIndex(Some(hdr), 0); e.setTexture_atIndex(Some(nrm), 1); e.setTexture_atIndex(Some(ssr), 2);
+            let dbg: f32 = if std::env::var("TEMPLE_DEBUG").as_deref() == Ok("ssr") { 1.0 } else { 0.0 };
+            e.setBytes_length_atIndex(NonNull::from(&dbg).cast(), 4, 0);
+            e.dispatchThreads_threadsPerThreadgroup(MTLSize { width: hdr.width(), height: hdr.height(), depth: 1 }, MTLSize { width: 16, height: 16, depth: 1 });
+            e.endEncoding();
+        }
+    }
+
     /// Tufts drawn in the last completed frame, per layer.
     pub fn grass_counts(&self) -> Vec<u32> {
         self.grass.iter().map(|g| unsafe { *(g.args.contents().as_ptr() as *const u32).add(1) }).collect()
@@ -923,11 +953,16 @@ impl Renderer {
             ca.setStoreAction(MTLStoreAction::Store);
             let f = self.frame.fog;
             ca.setClearColor(MTLClearColor { red: f.x as f64, green: f.y as f64, blue: f.z as f64, alpha: 1.0 });
+            let c1 = rp.colorAttachments().objectAtIndexedSubscript(1);
+            c1.setTexture(Some(self.nrm.as_ref().unwrap()));
+            c1.setLoadAction(MTLLoadAction::Clear);
+            c1.setClearColor(MTLClearColor { red: 0.0, green: 0.0, blue: 0.0, alpha: 0.0 });
+            c1.setStoreAction(MTLStoreAction::Store);
             let da = rp.depthAttachment();
             da.setTexture(Some(depth));
             da.setLoadAction(MTLLoadAction::Clear);
             da.setClearDepth(0.0);
-            da.setStoreAction(MTLStoreAction::DontCare);
+            da.setStoreAction(MTLStoreAction::Store);                        // read by the reflections
             let e = cb.renderCommandEncoderWithDescriptor(&rp).expect("scene encoder");
             e.setRenderPipelineState(&self.scene_pso);
             e.setDepthStencilState(Some(&self.depth_state));
@@ -1012,6 +1047,7 @@ impl Renderer {
                 e.drawPrimitives_vertexStart_vertexCount_instanceCount(MTLPrimitiveType::TriangleStrip, 0, 4, self.bolt_n);
             }
             e.endEncoding();
+            if self.ssr_on { self.encode_ssr(cb); }
             self.encode_bloom(cb, hdr);
 
             let rp = MTLRenderPassDescriptor::new();

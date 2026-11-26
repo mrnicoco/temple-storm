@@ -175,3 +175,13 @@ Systems and emitters as v11 (particle density 10): sparks from the coal bed (a f
 **Not ported:** the thunder (audio) and the camera shake.
 
 **Measurements** (2560×1440, vsync, lightning off for stable numbers): rain 113.1 FPS / 8.6 ms, brazier 84.0 FPS / 11.8 ms, wide 76.5 FPS / 13.0 ms, stone 84.0 FPS / 11.8 ms, low 96.5 FPS / 10.2 ms, field 97.2 FPS / 10.1 ms, plaza 116.4 FPS / 7.9 ms, wave 107.8 FPS / 9.0 ms.
+
+## 12.5d Screen-space reflections (user's choice: SSR for now, planar reflections later)
+
+Port of the v11 setup (three.js SSRNode on an MRT channel): the scene pass now writes a second target, the view-space normal and the water mask (puddle or water film × Fresnel, as v11 `waterFresnel`); the depth buffer is kept (stored instead of memoryless). A compute pass at half resolution traces only the masked pixels: view-space ray along the reflected direction, 40 steps denser near the surface, up to 12 m, thickness 0.25 m, 5 bisection steps, faded at the screen's edges and at the end of the ray. A second pass mixes the reflection into the water by its mask, before the bloom (v11: `mix(scene, ssr, ssr.a × mask)`).
+
+**Check** (`TEMPLE_DEBUG=ssr`: mask in red, found reflection in green): the water covers 5.3 % of the wide shot and 6.2 % of the brazier shot; a reflection is found for 48 % and 76 % of it, the rest being reflections of what is off screen (the known limit of the method).
+
+**Not ported:** roughness-dependent blur (the puddles' roughness is 0.03, so it barely mattered in v11).
+
+**Cost** (GPU ms with / without): wide 16.6 / 15.3, brazier 14.7 / 13.5, rain 10.0 / 9.2, plaza 9.9 / 8.3: about 1-1.5 ms, against ~7.5 ms in v11. The baseline itself rose by ~1-2 ms (second render target and stored depth, at 2560×1440); other applications were running during these measurements. Key: `TEMPLE_NOSSR=1`.

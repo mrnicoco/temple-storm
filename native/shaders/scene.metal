@@ -240,7 +240,10 @@ static float3 terrainLight(float3 pw, constant Frame& F, texture2d<float> cool, 
     return coolT * F.lmGain.x + F.brazTint.rgb * warm * F.lmGain.y;
 }
 
-struct Surface { float3 albedo; float3 n; float rough; float metal; float3 emissive; };
+struct Surface { float3 albedo; float3 n; float rough; float metal; float3 emissive; float refl; };   // refl: water mask for the SSR
+
+// The scene pass writes two targets: the lit colour, and for the reflections the view normal + Fresnel-weighted water mask.
+struct SceneOut { float4 color [[color(0)]]; float4 nrm [[color(1)]]; };
 
 // ---------------- shadow passes ----------------
 struct SOut { float4 pos [[position]]; float3 pw; };
@@ -352,6 +355,7 @@ static Surface granite(VOut in, constant Frame& F, constant Draw& D, constant Da
     float pd = smoothstep(0.62, 0.8, noise3(float3(in.pw.xz * 0.55, 2.0)) * 0.5 + 0.5) * smoothstep(0.92, 0.99, Nw.y) * w;
     o.albedo *= mix(1.0, 0.55, pd);
     o.rough = mix(o.rough, 0.03, pd);
+    o.refl = pd;
     o.n = normalize(bumpFrom(ripples(in.pw, F.camPos.w, F.lmGain.w) * pd * 0.021, 1.0, in.pw, Nw) + n);
     // scars (v11 Phase 9): fresh, lighter stone in the core, a darker halo of crushed grit around it
     float a = 0.0;
@@ -447,6 +451,7 @@ static Surface ground(VOut in, constant Frame& F, array<texture2d<float>, T_COUN
     o.rough = mix(o.rough, 0.12, clamp(wv * 0.8 + st * 0.15, 0.0, 0.95));
     o.albedo *= mix(1.0, 0.4, pud);
     o.rough = mix(o.rough, 0.03, pud);
+    o.refl = pud;
     o.emissive = 0.0;
     return o;
 }
@@ -470,7 +475,7 @@ static Surface limestone(VOut in, constant Frame& F, constant Draw& D, array<tex
     float w = wetAt(in.pw, Nw, false, F, T[T_RAIN_OCC], sc), st = streaksAt(in.pw, Nw, F.lmGain.w);
     o.albedo *= mix(1.0, 0.6, w) * (1.0 - st * 0.15);
     o.rough = mix(o.rough, 0.12, clamp(w * 0.8 + st * 0.15, 0.0, 0.95));
-    o.emissive = 0.0;
+    o.emissive = 0.0; o.refl = 0.0;
     return o;
 }
 
@@ -487,7 +492,7 @@ static Surface bronze(VOut in, constant Frame& F) {
     o.metal = (1.0 - dull) * 0.95;
     o.rough = mix(0.3, 0.85, dull) + n2 * 0.1;
     o.n = bumpFrom(n1 * 0.5 + n2 * 0.3, 0.25, in.pw, normalize(in.nw));
-    o.emissive = 0.0;
+    o.emissive = 0.0; o.refl = 0.0;
     return o;
 }
 static Surface coals(VOut in, constant Frame& F) {
@@ -496,17 +501,17 @@ static Surface coals(VOut in, constant Frame& F) {
     float pulse = noise3(p * 4.0 + float3(0.0, F.camPos.w * 0.7, 0.0)) * 0.5 + 0.5;
     float glow = (crack * 0.85 + pulse * 0.3) * 1.0;             // fire signal 1 (the flicker comes with the fire, 12.5)
     Surface o;
-    o.albedo = float3(0.03, 0.025, 0.022); o.rough = 0.95; o.metal = 0.0; o.n = normalize(in.nw);
+    o.albedo = float3(0.03, 0.025, 0.022); o.rough = 0.95; o.metal = 0.0; o.n = normalize(in.nw); o.refl = 0.0;
     o.emissive = mix(float3(0.9, 0.12, 0.02), float3(1.0, 0.45, 0.08), saturate(glow)) * glow * 4.0;
     return o;
 }
 
-fragment float4 fs_scene(VOut in [[stage_in]], constant Frame& F [[buffer(1)]], constant Draw& D [[buffer(2)]],
+fragment SceneOut fs_scene(VOut in [[stage_in]], constant Frame& F [[buffer(1)]], constant Draw& D [[buffer(2)]],
                          constant Damage& G [[buffer(3)]], array<texture2d<float>, T_COUNT> T [[texture(0)]],
                          depthcube_array<float> brzShadow [[texture(T_COUNT)]], depth2d<float> moonShadowMap [[texture(T_COUNT + 1)]],
                          texture3d<float> fogG [[texture(FOG_SLOT)]],
                          sampler sRep [[sampler(0)]], sampler sClamp [[sampler(1)]]) {
-    Surface s;
+    Surface s; s.refl = 0.0;
     float3 baked = 0.0;
     float bowl = 1.0;
     if (D.kind == K_TEMPLE) {
@@ -528,7 +533,7 @@ fragment float4 fs_scene(VOut in [[stage_in]], constant Frame& F [[buffer(1)]], 
         float slope = 1.0 - normalize(in.nw).y, macro = noise3(float3(in.pw.x * 0.01, 0.0, in.pw.z * 0.01)) * 0.5 + 0.5;
         float3 grassC = float3(0.238, 0.228, 0.152) * mix(0.7, 1.05, macro), rockC = float3(0.16, 0.155, 0.15);
         s.albedo = mix(grassC, rockC, max(smoothstep(0.25, 0.55, slope), smoothstep(60.0, 160.0, in.pw.y))) * mix(1.0, 0.75, F.lmGain.w);
-        s.rough = 0.95; s.metal = 0.0; s.n = normalize(in.nw); s.emissive = 0.0;
+        s.rough = 0.95; s.metal = 0.0; s.n = normalize(in.nw); s.emissive = 0.0; s.refl = 0.0;
     } else if (D.kind == K_ROCK || D.kind == K_FRAG) {
         s = limestone(in, F, D, T, sRep, sClamp);
         if (D.kind == K_FRAG) {                                    // broken faces: fresh, lighter limestone with a crystalline sparkle
@@ -565,14 +570,18 @@ fragment float4 fs_scene(VOut in [[stage_in]], constant Frame& F [[buffer(1)]], 
     if (F.strike.w > 0.01) { float3 Ld = F.strike.xyz - in.pw; float d2 = dot(Ld, Ld);
         c += directLight(s, s.n, V, Ld * rsqrt(d2), float3(0.62, 0.69, 1.0) * F.strike.w / max(d2, 0.01)); }
     if (F.occ.z > 0.5 && F.occ.z < 3.5) {                          // debug views (TEMPLE_DEBUG)
-        if (F.occ.z < 1.5) return float4(float3(pointShadow(0, in.pw, Ng, F, brzShadow, in.pos.xy)), 1.0) * 0.3;
-        if (F.occ.z < 2.5) return float4(float3(bowl), 1.0) * 0.3;
-        return float4(float3(moonShadow(in.pw, Ng, F, moonShadowMap)), 1.0) * 0.3;
+        float v = F.occ.z < 1.5 ? pointShadow(0, in.pw, Ng, F, brzShadow, in.pos.xy) : F.occ.z < 2.5 ? bowl : moonShadow(in.pw, Ng, F, moonShadowMap);
+        SceneOut o; o.color = float4(float3(v), 1.0) * 0.3; o.nrm = 0.0; return o;
     }
     float dist = distance(in.pw, F.camPos.xyz);
     float4 I = fogAt(in.pw, in.pos.xy, F, fogG);                    // colour * T + S (v11 scene.fogNode)
-    if (D.kind == K_LAND) return float4(mix(c * I.w + I.xyz, F.fog.rgb * I.w + I.xyz, 1.0 - exp(-max(dist - 80.0, 0.0) * 0.0022)), 1.0);
-    return float4(c * I.w + I.xyz, 1.0);
+    SceneOut o;
+    o.color = D.kind == K_LAND ? float4(mix(c * I.w + I.xyz, F.fog.rgb * I.w + I.xyz, 1.0 - exp(-max(dist - 80.0, 0.0) * 0.0022)), 1.0) : float4(c * I.w + I.xyz, 1.0);
+    // SSR mask (v11 Phase 7.4): water x Fresnel; the reflection mixes with the water, it does not replace it
+    float3 nv = normalize((F.view * float4(s.n, 0.0)).xyz), pv = (F.view * float4(in.pw, 1.0)).xyz;
+    float fres = pow(1.0 - saturate(dot(nv, -normalize(pv))), 4.0) * 0.85 + 0.15;
+    o.nrm = float4(nv, s.refl * fres);
+    return o;
 }
 
 
@@ -658,7 +667,7 @@ vertex GOut vs_grass(uint vid [[vertex_id]], uint iid [[instance_id]], const dev
     return o;
 }
 
-fragment float4 fs_grass(GOut in [[stage_in]], constant Frame& F [[buffer(1)]], texture3d<float> fogG [[texture(FOG_SLOT)]]) {
+fragment SceneOut fs_grass(GOut in [[stage_in]], constant Frame& F [[buffer(1)]], texture3d<float> fogG [[texture(FOG_SLOT)]]) {
     float wet = F.lmGain.w;
     float3 tuft = mix(in.gc, in.gc * float3(1.25, 1.12, 0.8), in.dry * 0.5);
     Surface s;
@@ -673,7 +682,7 @@ fragment float4 fs_grass(GOut in [[stage_in]], constant Frame& F [[buffer(1)]], 
     c += directLight(s, s.n, V, F.moonDir.xyz, F.moonCol.rgb);
     if (F.strike.w > 0.01) { float3 Ld = F.strike.xyz - in.pw; float d2 = dot(Ld, Ld); c += directLight(s, s.n, V, Ld * rsqrt(d2), float3(0.62, 0.69, 1.0) * F.strike.w / max(d2, 0.01)); }
     float4 I = fogAt(in.pw, in.pos.xy, F, fogG);
-    return float4(c * I.w + I.xyz, 1.0);
+    SceneOut o; o.color = float4(c * I.w + I.xyz, 1.0); o.nrm = 0.0; return o;
 }
 
 
@@ -684,7 +693,7 @@ vertex SkyOut vs_sky(uint vid [[vertex_id]]) {
     float2 p = float2((vid << 1) & 2, vid & 2) * 2.0 - 1.0;
     SkyOut o; o.pos = float4(p, 0.0, 1.0); o.ndc = p; return o;       // depth 0 = infinitely far (reverse Z)
 }
-fragment float4 fs_sky(SkyOut in [[stage_in]], constant Frame& F [[buffer(1)]], texture3d<float> fogG [[texture(FOG_SLOT)]]) {
+fragment SceneOut fs_sky(SkyOut in [[stage_in]], constant Frame& F [[buffer(1)]], texture3d<float> fogG [[texture(FOG_SLOT)]]) {
     float4 w = F.invViewProj * float4(in.ndc, 1.0, 1.0);
     float3 d = normalize(w.xyz / w.w - F.camPos.xyz);
     float3 col = mix(float3(0.0232, 0.0331, 0.0570), float3(0.0021, 0.0030, 0.0052), smoothstep(0.0, 0.55, d.y));   // #2a3444 -> #070a10
@@ -698,7 +707,7 @@ fragment float4 fs_sky(SkyOut in [[stage_in]], constant Frame& F [[buffer(1)]], 
     float fl = pow(max(dot(d, F.flashDir.xyz), 0.0), 5.0);           // lightning lights the clouds from the channel's side
     col += float3(0.55, 0.62, 0.85) * F.rain.y * (fl * 2.2 + 0.12) * (cloud * 1.2 + 0.35);
     float4 I = fogFar(in.pos.xy, F, fogG);                          // veiled like the farthest ground (80 m)
-    return float4(mix(F.fog.rgb, col, smoothstep(-0.03, 0.2, d.y)) * I.w + I.xyz, 1.0);
+    SceneOut o; o.color = float4(mix(F.fog.rgb, col, smoothstep(-0.03, 0.2, d.y)) * I.w + I.xyz, 1.0); o.nrm = 0.0; return o;
 }
 
 // ================= flames (v11 Phase 5.3): the Blender fire simulation as a looping flipbook, two billboards per brazier =================
@@ -956,6 +965,72 @@ fragment float4 fs_bolt(BOut in [[stage_in]], constant Bolt& B [[buffer(0)]]) {
     float tip = exp(-(B.t - in.tA) * 35.0);                          // the newest steps glow brightest
     float I = seen * (B.lead * (in.w * 0.2 + tip * 1.1) + B.stroke * mix(0.18, 1.0, mainC));
     return float4((float3(1.0, 0.98, 1.0) * core * 2.2 + float3(0.45, 0.58, 1.0) * halo * 0.9) * I, 0.0);
+}
+
+
+// ================= screen-space reflections (v11 Phase 7.4: three.js SSRNode, half resolution, 12 m, thickness 0.25) =================
+// Only the pixels marked as water trace: view-space ray from the reflected direction, marched against the depth buffer,
+// refined by bisection, faded towards the screen's edges and the end of the ray.
+static float3 viewPosAt(float2 uv, float dz, constant Frame& F) {
+    float4 c = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, dz, 1.0);
+    float4x4 ip = F.view * F.invViewProj;                             // clip -> view
+    float4 v = ip * c; return v.xyz / v.w;
+}
+kernel void ssr_trace(uint2 id [[thread_position_in_grid]], constant Frame& F [[buffer(0)]], texture2d<float> hdr [[texture(0)]],
+                      texture2d<float> nrm [[texture(1)]], depth2d<float> depth [[texture(2)]], texture2d<float, access::write> dst [[texture(3)]]) {
+    uint W = dst.get_width(), H = dst.get_height();
+    if (id.x >= W || id.y >= H) return;
+    constexpr sampler sl(filter::linear, address::clamp_to_edge), sn(filter::nearest, address::clamp_to_edge);
+    float2 uv = (float2(id) + 0.5) / float2(W, H);
+    float4 nm = nrm.sample(sn, uv);
+    if (nm.w < 0.002) { dst.write(float4(0.0), id); return; }
+    float dz = depth.sample(sn, uv);
+    if (dz <= 0.0) { dst.write(float4(0.0), id); return; }
+    float3 P = viewPosAt(uv, dz, F), Vd = normalize(P), N = normalize(nm.xyz);
+    float3 R = reflect(Vd, N);
+    if (R.z > 0.0 && P.z + R.z * 12.0 > -0.1) { }                     // towards the camera: still traced, clipped below
+    const int STEPS = 40; const float maxDist = 12.0, thick = 0.25;
+    float3 prev = P; float hit = 0.0; float2 huv = 0.0; float tHit = 0.0;
+    for (int i = 1; i <= STEPS; i++) {
+        float t = maxDist * pow(float(i) / STEPS, 1.6);              // denser steps near the surface
+        float3 Q = P + R * t;
+        if (Q.z > -0.05) break;
+        float4 c = F.proj * float4(Q, 1.0); float2 q = c.xy / c.w; float2 quv = float2(q.x * 0.5 + 0.5, 0.5 - q.y * 0.5);
+        if (any(quv < 0.0) || any(quv > 1.0)) break;
+        float sz = viewPosAt(quv, depth.sample(sn, quv), F).z;        // scene depth along that pixel (view z, negative)
+        float diff = sz - Q.z;                                        // > 0: the ray is behind the surface
+        if (diff > 0.0 && diff < thick + t * 0.02) {
+            float3 a = prev, b = Q;                                   // bisection
+            for (int k = 0; k < 5; k++) {
+                float3 m = (a + b) * 0.5; float4 cm = F.proj * float4(m, 1.0); float2 mq = cm.xy / cm.w; float2 muv = float2(mq.x * 0.5 + 0.5, 0.5 - mq.y * 0.5);
+                float mz = viewPosAt(muv, depth.sample(sn, muv), F).z;
+                if (mz - m.z > 0.0) b = m; else a = m;
+            }
+            float4 cb = F.proj * float4(b, 1.0); float2 bq = cb.xy / cb.w;
+            huv = float2(bq.x * 0.5 + 0.5, 0.5 - bq.y * 0.5); hit = 1.0; tHit = t; break;
+        }
+        prev = Q;
+    }
+    if (hit < 0.5) { dst.write(float4(0.0), id); return; }
+    float2 e = smoothstep(0.0, 0.08, huv) * smoothstep(0.0, 0.08, 1.0 - huv);
+    float fade = e.x * e.y * (1.0 - smoothstep(0.7, 1.0, tHit / maxDist));
+    dst.write(float4(hdr.sample(sl, huv).rgb, fade), id);
+}
+// The water mixes in its reflection by its mask (v11: mix(scene, ssr, ssr.a * mask)).
+kernel void ssr_composite(uint2 id [[thread_position_in_grid]], texture2d<float, access::read_write> hdr [[texture(0)]],
+                          texture2d<float> nrm [[texture(1)]], texture2d<float> ssrT [[texture(2)]], constant float& dbg [[buffer(0)]]) {
+    if (id.x >= hdr.get_width() || id.y >= hdr.get_height()) return;
+    float m = nrm.read(id).w;
+    if (dbg > 0.5) {                                                  // debug: water mask (red), reflection found (green x its colour)
+        constexpr sampler sd(filter::linear, address::clamp_to_edge);
+        float4 r = ssrT.sample(sd, (float2(id) + 0.5) / float2(hdr.get_width(), hdr.get_height()));
+        hdr.write(float4(m * 0.5, r.a * m * 2.0, dot(r.rgb, 1.0) * r.a * m * 2.0, 1.0), id); return;
+    }
+    if (m < 0.002) return;
+    constexpr sampler sl(filter::linear, address::clamp_to_edge);
+    float4 r = ssrT.sample(sl, (float2(id) + 0.5) / float2(hdr.get_width(), hdr.get_height()));
+    float4 c = hdr.read(id);
+    hdr.write(float4(mix(c.rgb, r.rgb, saturate(r.a * m)), c.a), id);
 }
 
 // ================= bloom (v11: three.js BloomNode, strength 0.55, radius 0.6, threshold 0.9) =================
