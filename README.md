@@ -52,6 +52,7 @@ Work proceeds one plan step at a time. Each validated step is a commit tagged `v
 | `v09-impacts-grass` | A storm-blown prairie that matches the ground and is flattened by rolling boulders; the temple stands and keeps the scars of every impact. |
 | `v10-showcase` | A continuous cinematic flight through every feature, an endless land under the storm, and free roaming with the keyboard and mouse. |
 | `v11-daybreak` | The morning after: a 20 s sunrise that clears the storm (pink dawn, lifting mist, sun shafts, braziers dying out), and a sunset that brings it back. |
+| `v12-native-metal` | The whole scene as a native macOS app on Metal (Rust, Rapier native): fog per pixel, GPU-culled grass, 2-3× the frame rate. Download for Apple silicon Macs. |
 
 ## Controls
 

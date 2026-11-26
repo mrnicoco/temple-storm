@@ -1,6 +1,12 @@
 # Phase 12 — Native Metal port (`v12-native-metal`)
 
-In progress. See `docs/PLAN.md`, Phase 12, and `baseline/`.
+**Result.** The whole v11 scene runs as a native macOS application on Metal (Rust host with `objc2-metal`, Rapier native, shaders compiled ahead of time): baked light, living fire, materials, grass, physics and fracture, rain, particles, froxel fog, lightning, SSR, daybreak. Published as a download (`site/v12-native-metal/`, GitHub release `v12-native-metal`), Apple silicon, macOS 14+, ad-hoc signed.
+
+**Orders of magnitude** (M1 Pro, 2560×1440, other applications running; the user chose to keep these rather than take clean back-to-back measurements): 70-120 FPS on the measurement shots against 37-60 for v11 in Chrome; physics 0.2-0.8 ms on average during waves (v11 2.6 ms); SSR ~1-1.5 ms (v11 ~7.5 ms); grass about free (v11 ~2.5 ms); fog read per pixel everywhere (v11: per vertex on the ground).
+
+**Limitations.** Mac only (Metal; Windows and Linux would need a wgpu port; the web version stays cross-platform). Not ported: sound and thunder, camera shake, soft particles, the cinematic intro, the per-mode demos and comparison keys of the web page, SSR roughness blur, the exact v11 rule for lowering fallen pieces (6 of 12 lowered, v11 8), stone collision of the free camera (it is only kept above the ground and within ±58 m). Mist sprites are drawn at full resolution (costly). The baked light is still the night bake by day (as v11). Intel Macs are not supported (arm64 build only).
+
+See `docs/PLAN.md`, Phase 12, and `baseline/`.
 
 ## 12.1 Toolchain and skeleton
 
@@ -191,3 +197,11 @@ Port of the v11 setup (three.js SSRNode on an MRT channel): the scene pass now w
 One state t from 0 (storm night) to 1 (morning after the storm), 20 s either way, key `Y` (`TEMPLE_DAY=t` to start at a given t, `TEMPLE_DAYBREAK=1` to start the transition). Every element follows its v11 curve of t: the sun rises from -10° to 28° and the moon light becomes the sun (intensity up to 6, its colour from red-orange to early-morning gold, with its shadows: the static sun map follows the new direction), sky light up to 0.9; the baked moon is faded out (it comes from the wrong side by day); exposure 1.3 → 0.75; the sky turns blue with a pink dawn, the sun's disk and glow, clouds parting; the fog colour goes through dawn pink to day grey-blue; a thick, low morning mist that lifts; lighter rain mist and world-edge ring; the grass wind calms (×0.35); the rain stops, the braziers die out (light, flames, sparks) with rising grey smoke, the coals barely glow; the ground stays wet (0.85); no lightning and no boulder waves by day; sun shafts in the mist.
 
 **Measurements** (2560×1440, vsync, lightning and waves off): night wide 67.2 FPS 14.7 ms, night brazier 78.2 FPS 12.6 ms, night field 89.7 FPS 10.8 ms, day wide 74.1 FPS 13.3 ms, day brazier 85.4 FPS 11.3 ms, day field 95.0 FPS 10.2 ms.
+
+## Release
+
+- `tools/package_mac.sh` builds the app bundle (`Temple of the Storm.app`: binary, `scene.metallib`, the 30 scene files), signs it ad hoc and zips it: 71 MB app, 41 MB zip. Checked: runs from the bundle alone (no access to the project folders); Gatekeeper rejects it until “Open Anyway” (expected for an ad-hoc signature).
+- The viewer finds its files in `TEMPLE_ASSETS`, else the bundle's `Resources/assets`, else the version folder.
+- Free camera for the download (v11 roaming keys, physical key codes so ZQSD works on AZERTY), `F` full screen.
+- Site: `site/v12-native-metal/` is a download page (screenshots from the app, controls, first-launch steps, SHA-256, orders of magnitude), not a viewer; home timeline entry `v12-native-metal`.
+- Hosting: GitHub release on this repository (user's choice); the repository is private for now, so the download link works once the user makes it public.

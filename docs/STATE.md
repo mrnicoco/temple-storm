@@ -6,8 +6,8 @@ Short, living status of the project. Update it every time a phase starts or clos
 
 | | |
 |---|---|
-| Latest validated version | `v11-daybreak` (tag), folder `~/blender_bake_demo/temple_storm/v11_daybreak/` |
-| Phase in progress | **12 — Native Metal port** (`phase/12-native-metal`), 12.1-12.3 done (skeleton, scene, materials, lights, grass); next: 12.4 physics |
+| Latest validated version | `v12-native-metal` (tag), folder `~/blender_bake_demo/temple_storm/v12_native_metal/`; app in `native/`, release asset `TempleOfTheStorm-macOS-arm64-v12.zip` |
+| Phase in progress | None |
 | Next phase | — |
 | Open decisions for the next phase | To be asked at the start of Phase 8 |
 | Public site | https://temple-storm.pages.dev (Cloudflare Pages project `temple-storm`, deployed from `site/` by `.github/workflows/deploy.yml`) |
@@ -28,6 +28,7 @@ Short, living status of the project. Update it every time a phase starts or clos
 | `v09-impacts-grass` | `temple_storm/v09_impacts_grass/` (published from `page/`) | `/v09-impacts-grass/` | `docs/phases/09-impacts-grass/README.md` |
 | `v10-showcase` | `temple_storm/v10_showcase/` (published from `page/`) | `/v10-showcase/` | `docs/phases/10-showcase/README.md` |
 | `v11-daybreak` | `temple_storm/v11_daybreak/` (published from `page/`) | `/v11-daybreak/` | `docs/phases/11-daybreak/README.md` |
+| `v12-native-metal` | `temple_storm/v12_native_metal/` + `native/` (macOS app, GitHub release) | `/v12-native-metal/` (download page) | `docs/phases/12-native-metal/README.md` |
 
 ## Decisions taken
 

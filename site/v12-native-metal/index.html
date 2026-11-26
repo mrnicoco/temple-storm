@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Temple of the Storm — native on Metal (v12)</title>
+<meta name="description" content="The storm-swept temple as a native macOS app on Metal: the same scene as the web version, with per-pixel fog, real reflections budget and two to three times the frame rate.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>⚡</text></svg>">
+<meta property="og:title" content="Temple of the Storm — native on Metal">
+<meta property="og:image" content="strike.jpg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;1,400&family=Instrument+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root {
+  --storm: #0e1622; --storm-deep: #0a1019; --mist: #3c4b5f; --stone: #bdb09c; --stone-dim: #8e8576;
+  --fire: #e8913a; --flash: #dfe7ff; --text: #e6e1d8;
+  --display: "Cormorant Garamond", Georgia, "Times New Roman", serif;
+  --body: "Instrument Sans", ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --measure: 38rem; --gutter: clamp(1.25rem, 4vw, 3.5rem);
+}
+* { box-sizing: border-box; }
+html { background: var(--storm-deep); color-scheme: dark; }
+:root { padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); }
+body { margin: 0; background: var(--storm); color: var(--text); font: 400 1.0625rem/1.65 var(--body); -webkit-font-smoothing: antialiased; }
+a { color: inherit; }
+img { max-width: 100%; display: block; }
+:focus-visible { outline: 2px solid var(--flash); outline-offset: 3px; border-radius: 2px; }
+.hero { position: relative; min-height: 78svh; display: grid; align-items: end; overflow: hidden; isolation: isolate; }
+.hero img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: -2; }
+.hero::after { content: ""; position: absolute; inset: 0; z-index: -1;
+  background: linear-gradient(to top, var(--storm) 3%, rgba(14,22,34,.8) 26%, rgba(14,22,34,0) 60%); }
+.hero .inner { padding: 0 var(--gutter) clamp(2rem, 6vw, 4rem); max-width: 64rem; }
+.back { position: absolute; top: calc(1rem + env(safe-area-inset-top, 0px)); left: var(--gutter); font-size: .9rem; color: var(--stone); text-decoration: none; }
+.back:hover { color: var(--text); }
+.kicker { font-size: .8rem; letter-spacing: .16em; text-transform: uppercase; color: var(--fire); margin: 0 0 .6rem; }
+h1 { font: 500 clamp(2.6rem, 7vw, 5rem)/1.02 var(--display); margin: 0 0 1rem; }
+h2 { font: 500 clamp(1.7rem, 3.5vw, 2.4rem)/1.15 var(--display); margin: 0 0 1rem; }
+.lede { max-width: var(--measure); font-size: 1.15rem; color: #d6d0c4; margin: 0; }
+main { padding: 0 var(--gutter) 5rem; max-width: 64rem; }
+section { margin-top: clamp(3rem, 7vw, 5rem); }
+p { max-width: var(--measure); }
+.download { display: grid; gap: 1.25rem; grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr)); align-items: start; }
+.btn { display: inline-flex; gap: .7rem; align-items: center; padding: .95rem 1.4rem; border-radius: .6rem; background: var(--fire); color: #1a1008;
+  font-weight: 600; text-decoration: none; font-size: 1.05rem; }
+.btn:hover { background: #f2a45a; }
+.meta { font-size: .9rem; color: var(--stone-dim); margin: .7rem 0 0; }
+.card { background: rgba(60,75,95,.18); border: 1px solid rgba(189,176,156,.16); border-radius: .8rem; padding: 1.2rem 1.4rem; }
+.card h3 { margin: 0 0 .5rem; font-size: 1rem; font-weight: 600; }
+.card ol { margin: 0; padding-left: 1.2rem; }
+.card li + li { margin-top: .35rem; }
+code { font: .85rem/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; background: rgba(10,16,25,.6); padding: .1rem .35rem; border-radius: .3rem; }
+.hash { overflow-wrap: anywhere; }
+.table-wrap { overflow-x: auto; }
+table { border-collapse: collapse; min-width: 30rem; font-size: .95rem; }
+th, td { text-align: left; padding: .55rem 1.2rem .55rem 0; border-bottom: 1px solid rgba(189,176,156,.14); vertical-align: top; }
+th { font-weight: 600; color: var(--stone); }
+kbd { font: 600 .8rem var(--body); border: 1px solid rgba(189,176,156,.35); border-bottom-width: 2px; border-radius: .3rem; padding: .05rem .4rem; }
+.gallery { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr)); }
+figure { margin: 0; }
+figure img { border-radius: .5rem; aspect-ratio: 16 / 9; object-fit: cover; width: 100%; }
+figcaption { font-size: .88rem; color: var(--stone-dim); margin-top: .45rem; }
+.note { border-left: 3px solid var(--fire); padding-left: 1rem; color: #d6d0c4; }
+footer { padding: 2rem var(--gutter) 3rem; color: var(--stone-dim); font-size: .9rem; }
+</style>
+</head>
+<body>
+<header class="hero">
+  <img src="strike.jpg" alt="Lightning strikes a capital of the temple at night, in the rain, lighting the columns and the wet ground">
+  <a class="back" href="../">← All versions</a>
+  <div class="inner">
+    <p class="kicker">Version 12 · macOS app</p>
+    <h1>Native on Metal</h1>
+    <p class="lede">The same storm and the same temple as the web version, rebuilt as a Mac application that talks to the graphics chip directly: the fog read on every pixel, physics in native code, and two to three times the frame rate.</p>
+  </div>
+</header>
+<main>
+  <section id="download" aria-labelledby="dl-title">
+    <h2 id="dl-title">Download</h2>
+    <div class="download">
+      <div>
+        <a class="btn" href="https://github.com/mrnicoco/temple-storm/releases/download/v12-native-metal/TempleOfTheStorm-macOS-arm64-v12.zip">Download for Mac <span aria-hidden="true">↓</span></a>
+        <p class="meta">Zip, 41 MB · Apple silicon (M1 or later) · macOS 14 or later</p>
+        <p class="meta hash">SHA-256: <code>fc130b83f2f359d0a835cb6d7152b6f6c19776fa5cc40f62d32f6d77ae2c938f</code></p>
+      </div>
+      <div class="card">
+        <h3>First launch</h3>
+        <ol>
+          <li>Unzip and move “Temple of the Storm” to Applications.</li>
+          <li>Open it once: macOS will refuse, because the app is not signed by an Apple-registered developer.</li>
+          <li>Open System Settings › Privacy &amp; Security, and click “Open Anyway” next to the app’s name.</li>
+        </ol>
+      </div>
+    </div>
+    <p class="note">Mac only: the app is written for Metal, Apple’s graphics interface. On Windows and Linux, the <a href="../v11-daybreak/">web version</a> runs in the browser.</p>
+  </section>
+
+  <section aria-labelledby="keys-title">
+    <h2 id="keys-title">Controls</h2>
+    <div class="table-wrap"><table>
+      <tr><th scope="row">Move</th><td><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> (or <kbd>Z</kbd> <kbd>Q</kbd> <kbd>S</kbd> <kbd>D</kbd>), <kbd>↑</kbd> <kbd>↓</kbd> to rise and sink, <kbd>Shift</kbd> to run</td></tr>
+      <tr><th scope="row">Look</th><td>Drag with the mouse</td></tr>
+      <tr><th scope="row">Viewpoints</th><td><kbd>1</kbd> to <kbd>8</kbd></td></tr>
+      <tr><th scope="row">Storm</th><td><kbd>B</kbd> boulders · <kbd>L</kbd> lightning · <kbd>T</kbd> strike the temple · <kbd>R</kbd> reset</td></tr>
+      <tr><th scope="row">Scene</th><td><kbd>Y</kbd> day and night · <kbd>N</kbd> rain · <kbd>G</kbd> grass · <kbd>F</kbd> full screen · <kbd>Esc</kbd> quit</td></tr>
+    </table></div>
+    <p class="meta">The window title shows the frame rate and the time the graphics chip spends on each frame.</p>
+  </section>
+
+  <section aria-labelledby="diff-title">
+    <h2 id="diff-title">What changes from the web version</h2>
+    <p>Everything from the eleven web versions is here: the baked light, the living fire, the fracturing boulders, the grass, the rain, the volumetric fog, the lightning and the daybreak. What changes is how close the app gets to the hardware.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th scope="col"></th><th scope="col">Web (v11)</th><th scope="col">Native (v12)</th></tr></thead>
+      <tbody>
+        <tr><td>Frame rate, same views, Apple M1 Pro</td><td>37–60 FPS</td><td>70–120 FPS at full Retina resolution</td></tr>
+        <tr><td>Physics, during a boulder wave</td><td>2.6 ms on average</td><td>about 0.2–0.8 ms</td></tr>
+        <tr><td>Reflections on the puddles</td><td>about 7.5 ms</td><td>about 1–1.5 ms</td></tr>
+        <tr><td>Grass</td><td>about 2.5 ms, every tuft drawn</td><td>almost free: only the tufts in view are drawn</td></tr>
+        <tr><td>Fog on the ground</td><td>read per vertex (a limit of the browser)</td><td>read on every pixel</td></tr>
+        <tr><td>Shader compilation</td><td>pauses on first use</td><td>done before the app ships</td></tr>
+      </tbody>
+    </table></div>
+    <p class="meta">Orders of magnitude measured during development, with other applications running; the exact figures vary from run to run.</p>
+  </section>
+
+  <section aria-labelledby="gallery-title">
+    <h2 id="gallery-title">In the app</h2>
+    <div class="gallery">
+      <figure><img src="brazier.jpg" alt="A bronze brazier burning in the rain before the temple steps, its light glowing in the mist" loading="lazy"><figcaption>The living fire lights the mist around it.</figcaption></figure>
+      <figure><img src="low.jpg" alt="Low view through the wind-bent grass toward the lit columns" loading="lazy"><figcaption>Grass bent by the storm, close to the ground.</figcaption></figure>
+      <figure><img src="debris.jpg" alt="Broken limestone boulders piled at the foot of the temple wall" loading="lazy"><figcaption>Boulders shattered against the temple.</figcaption></figure>
+      <figure><img src="dawn.jpg" alt="The temple in a thick pink morning mist, the braziers dying out" loading="lazy"><figcaption>Dawn: the mist rises as the fires die.</figcaption></figure>
+      <figure><img src="day.jpg" alt="The temple in daylight after the storm, the ground still wet" loading="lazy"><figcaption>The morning after the storm.</figcaption></figure>
+    </div>
+  </section>
+</main>
+<footer>Built in Blender, rendered with Metal, physics by Rapier. <a href="../">All versions</a></footer>
+</body>
+</html>
