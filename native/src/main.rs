@@ -1,6 +1,6 @@
 //! Temple of the Storm — native Metal viewer (Phase 12).
 //! 12.1: window, CAMetalLayer, frame timing.  12.2: the Blender scene with its baked lighting, measurement shots.
-//! Keys: 1-8 measurement shots, B boulders, R reset, L lightning, T strike the temple, Y day/night, G grass, N rain, Esc quits.  Env: TEMPLE_ASSETS (folder), TEMPLE_SHOT (name), TEMPLE_CAPTURE (png path),
+//! Keys: WASD/ZQSD + arrows + Shift to move, drag to look, F fullscreen, 1-8 measurement shots, B boulders, R reset, L lightning, T strike the temple, Y day/night, G grass, N rain, Esc quits.  Env: TEMPLE_ASSETS (folder), TEMPLE_SHOT (name), TEMPLE_CAPTURE (png path),
 //! TEMPLE_EXIT_AFTER (seconds, prints a JSON summary).
 #![allow(unused_unsafe)]
 
@@ -23,7 +23,7 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, KeyEvent, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{Key, NamedKey};
+use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
 use winit::window::{Window, WindowId};
 
 use render::{Camera, Renderer};
@@ -62,6 +62,7 @@ struct App {
     phys_peak: f64,
     capture_at: f64,
     lightning_on: bool,
+    free: Option<FreeCam>,
 }
 
 fn attach_layer(window: &Window, device: &ProtocolObject<dyn MTLDevice>) -> Retained<CAMetalLayer> {
@@ -85,6 +86,7 @@ fn attach_layer(window: &Window, device: &ProtocolObject<dyn MTLDevice>) -> Reta
 
 impl App {
     fn camera(&self) -> Camera {
+        if let Some(f) = &self.free { return Camera { pos: f.pos, target: f.pos + f.dir(), fov_y_deg: 38.0 }; }
         let (_, p, t) = SHOTS[self.shot];
         Camera { pos: Vec3::from(p), target: Vec3::from(t), fov_y_deg: 38.0 }
     }
@@ -109,6 +111,7 @@ impl App {
             let gpu_ms = unsafe { (cb.GPUEndTime() - cb.GPUStartTime()) * 1000.0 };
             if gpu_ms > 0.0 { self.stats.gpu_ms_sum += gpu_ms; self.stats.gpu_n += 1; }
         }
+        if let (Some(f), Some(g)) = (&mut self.free, &self.gpu) { let ph = &g.physics; f.update((cpu_ms / 1000.0).min(0.1) as f32, |x, z| ph.height_at(x, z)); }
         let cam = self.camera();
         if let Some(g) = &mut self.gpu {
             let pt = Instant::now();
@@ -188,7 +191,7 @@ impl ApplicationHandler for App {
         let device = unsafe { MTLCreateSystemDefaultDevice() }.expect("no Metal device");
         let queue = unsafe { device.newCommandQueue() }.expect("queue");
         let layer = attach_layer(&window, &device);
-        let assets = std::env::var("TEMPLE_ASSETS").unwrap_or_else(|_| format!("{}/blender_bake_demo/temple_storm/v12_native_metal", std::env::var("HOME").unwrap()));
+        let assets = assets_dir();
         let t0 = Instant::now();
         let mut sc = scene::load(&format!("{assets}/storm_ruins_raw.glb")).expect("scene");
         scene::load_into(&mut sc, &format!("{assets}/boulders_frac_raw.glb"), Some(scene::Kind::Frag)).expect("fractured boulders");
@@ -220,10 +223,28 @@ impl ApplicationHandler for App {
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, ev: WindowEvent) {
         match ev {
             WindowEvent::CloseRequested => el.exit(),
-            WindowEvent::KeyboardInput { event: KeyEvent { logical_key, state: ElementState::Pressed, .. }, .. } => match logical_key {
+            WindowEvent::KeyboardInput { event: KeyEvent { physical_key: PhysicalKey::Code(code), state, .. }, .. } if self.free.is_some() && state == ElementState::Released => {
+                if let Some(f) = &mut self.free { f.keys.remove(&code); }
+            }
+            WindowEvent::MouseInput { state, button: winit::event::MouseButton::Left, .. } => {
+                if let Some(f) = &mut self.free { f.drag = state == ElementState::Pressed; f.last = None; }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                if let Some(f) = &mut self.free { if f.drag {
+                    if let Some((x, y)) = f.last { f.yaw += ((position.x - x) * 0.0035) as f32; f.pitch = (f.pitch - ((position.y - y) * 0.0035) as f32).clamp(-1.4, 1.4); }
+                    f.last = Some((position.x, position.y));
+                } }
+            }
+            WindowEvent::KeyboardInput { event: KeyEvent { logical_key, physical_key, state: ElementState::Pressed, .. }, .. } => {
+                if let (Some(f), PhysicalKey::Code(code)) = (&mut self.free, physical_key) { f.keys.insert(code); }
+                match logical_key {
                 Key::Named(NamedKey::Escape) => el.exit(),
                 Key::Character(c) => {
-                    if let Some(d) = c.chars().next().and_then(|c| c.to_digit(10)) { if (1..=8).contains(&d) { self.shot = d as usize - 1; } }
+                    if let Some(d) = c.chars().next().and_then(|c| c.to_digit(10)) { if (1..=8).contains(&d) {
+                        self.shot = d as usize - 1;
+                        if self.free.is_some() { let (_, p, t) = SHOTS[self.shot]; self.free = Some(FreeCam::from_shot(p, t)); }
+                    } }
+                    if c.as_str() == "f" { if let Some(w) = &self.window { w.set_fullscreen(if w.fullscreen().is_some() { None } else { Some(winit::window::Fullscreen::Borderless(None)) }); } }
                     if let Some(g) = &mut self.gpu {
                         match c.as_str() {
                             "g" => g.renderer.grass_on = !g.renderer.grass_on,
@@ -238,7 +259,7 @@ impl ApplicationHandler for App {
                     }
                 }
                 _ => {}
-            },
+            } }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.resize(),
             WindowEvent::RedrawRequested => {
                 if self.frame() { el.exit(); }
@@ -250,13 +271,49 @@ impl ApplicationHandler for App {
     }
 }
 
+/// Where the scene files are: TEMPLE_ASSETS, else the app bundle's Resources/assets (packaged), else the version folder.
+fn assets_dir() -> String {
+    if let Ok(a) = std::env::var("TEMPLE_ASSETS") { return a; }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(contents) = exe.parent().and_then(|p| p.parent()) {
+            let r = contents.join("Resources/assets");
+            if r.join("storm_ruins_raw.glb").exists() { return r.to_string_lossy().into_owned(); }
+        }
+    }
+    format!("{}/blender_bake_demo/temple_storm/v12_native_metal", std::env::var("HOME").unwrap_or_default())
+}
+
+/// Free camera (v11 Phase 10 roaming): WASD / ZQSD (physical keys), arrows up/down to rise and sink, Shift to run,
+/// drag to look; kept within ±58 m and above the ground.
+struct FreeCam { pos: Vec3, yaw: f32, pitch: f32, keys: std::collections::HashSet<KeyCode>, drag: bool, last: Option<(f64, f64)> }
+impl FreeCam {
+    fn from_shot(p: [f32; 3], t: [f32; 3]) -> FreeCam {
+        let d = (Vec3::from(t) - Vec3::from(p)).normalize();
+        FreeCam { pos: Vec3::from(p), yaw: d.x.atan2(-d.z), pitch: d.y.asin(), keys: Default::default(), drag: false, last: None }
+    }
+    fn dir(&self) -> Vec3 { Vec3::new(self.yaw.sin() * self.pitch.cos(), self.pitch.sin(), -self.yaw.cos() * self.pitch.cos()) }
+    fn update(&mut self, dt: f32, ground: impl Fn(f32, f32) -> f32) {
+        let k = |c| self.keys.contains(&c);
+        let fwd = Vec3::new(self.yaw.sin(), 0.0, -self.yaw.cos()); let right = Vec3::new(self.yaw.cos(), 0.0, self.yaw.sin());
+        let mut m = Vec3::ZERO;
+        if k(KeyCode::KeyW) { m += fwd; } if k(KeyCode::KeyS) { m -= fwd; }
+        if k(KeyCode::KeyD) { m += right; } if k(KeyCode::KeyA) { m -= right; }
+        if k(KeyCode::ArrowUp) { m += Vec3::Y; } if k(KeyCode::ArrowDown) { m -= Vec3::Y; }
+        let speed = if k(KeyCode::ShiftLeft) || k(KeyCode::ShiftRight) { 12.0 } else { 4.0 };
+        if m != Vec3::ZERO { self.pos += m.normalize() * speed * dt; }
+        self.pos.x = self.pos.x.clamp(-58.0, 58.0); self.pos.z = self.pos.z.clamp(-58.0, 58.0);
+        self.pos.y = self.pos.y.clamp(ground(self.pos.x, self.pos.z) + 0.6, 60.0);
+    }
+}
+
 fn main() {
     let exit_after = std::env::var("TEMPLE_EXIT_AFTER").ok().and_then(|v| v.parse().ok());
     let capture = std::env::var("TEMPLE_CAPTURE").ok();
     let shot = std::env::var("TEMPLE_SHOT").ok().and_then(|s| SHOTS.iter().position(|x| x.0 == s)).unwrap_or(2);
     let el = EventLoop::new().expect("event loop");
     let now = Instant::now();
-    let mut app = App { window: None, gpu: None, start: now, last: now, stats: Stats::default(), pending: None, exit_after, capture, shot, report: Vec::new(), load_ms: 0.0, tufts: Vec::new(), phys_ms: 0.0, phys_peak: 0.0, lightning_on: std::env::var("TEMPLE_NOLIGHTNING").is_err(), capture_at: std::env::var("TEMPLE_CAPTURE_AT").ok().and_then(|v| v.parse().ok()).unwrap_or(2.0) };
+    let mut app = App { window: None, gpu: None, start: now, last: now, stats: Stats::default(), pending: None, exit_after, capture, shot, report: Vec::new(), load_ms: 0.0, tufts: Vec::new(), phys_ms: 0.0, phys_peak: 0.0, lightning_on: std::env::var("TEMPLE_NOLIGHTNING").is_err(), free: None, capture_at: std::env::var("TEMPLE_CAPTURE_AT").ok().and_then(|v| v.parse().ok()).unwrap_or(2.0) };
+    if std::env::var("TEMPLE_SHOT").is_err() { let (_, p, t) = SHOTS[2]; app.free = Some(FreeCam::from_shot(p, t)); }
     el.run_app(&mut app).expect("run");
     let r: Vec<_> = app.report.iter().skip(2).collect();
     if !r.is_empty() {

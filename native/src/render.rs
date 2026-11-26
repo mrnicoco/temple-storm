@@ -241,7 +241,9 @@ fn target(dev: &Dev, fmt: MTLPixelFormat, w: usize, h: usize, usage: MTLTextureU
 impl Renderer {
     pub fn new(device: Retained<Dev>, queue: &ProtocolObject<dyn MTLCommandQueue>, scene: &Scene, assets: &str) -> Renderer {
         let dev: &Dev = &device;
-        let lib_path = concat!(env!("OUT_DIR"), "/scene.metallib");
+        // Packaged app: next to the assets (Contents/Resources); development build: the build directory.
+        let packaged = format!("{assets}/scene.metallib");
+        let lib_path: &str = if std::path::Path::new(&packaged).exists() { &packaged } else { concat!(env!("OUT_DIR"), "/scene.metallib") };
         let lib = unsafe { dev.newLibraryWithURL_error(&NSURL::fileURLWithPath(&NSString::from_str(lib_path))) }.expect("metallib");
         let func = |n: &str| unsafe { lib.newFunctionWithName(&NSString::from_str(n)) }.unwrap_or_else(|| panic!("no shader {n}"));
         let pso = |vs: &str, fs: &str, fmt: MTLPixelFormat, depth: bool| unsafe {
