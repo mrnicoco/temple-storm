@@ -20,7 +20,7 @@ type Buf = Retained<ProtocolObject<dyn MTLBuffer>>;
 struct Frame {
     view_proj: Mat4, cam_pos: Vec4, lm_k: [Vec4; 6], lmu: Vec4, lm_gain: Vec4, braz_tint: Vec4, hemi_sky: Vec4, hemi_ground: Vec4, fog: Vec4, occ: Vec4,
     brz_pos: [Vec4; 2], brz_shadow: [Vec4; 2], brz_col: [Vec4; 2], bowl_src: [Vec4; 2], bowl_lip: [Vec4; 2], moon_dir: Vec4, moon_col: Vec4, moon_vp: Mat4, face_vp: [Mat4; 12],
-    inv_view_proj: Mat4, flame: Vec4, rain: Vec4, view: Mat4, proj: Mat4, screen: Vec4, flash_dir: Vec4, strike: Vec4,
+    inv_view_proj: Mat4, flame: Vec4, rain: Vec4, view: Mat4, proj: Mat4, screen: Vec4, flash_dir: Vec4, strike: Vec4, day: Vec4, sun_dir: Vec4, sun_col: Vec4,
 }
 
 #[repr(C)]
@@ -81,7 +81,7 @@ struct Damage { n: i32, ns: i32, pad: [i32; 2], pts: [Vec4; 96], scorch: [Vec4; 
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct GrassLayer { spacing: f32, n: i32, w_mul: f32, f0: f32, f1: f32, f2: f32, f3: f32, pad: f32 }
+struct GrassLayer { spacing: f32, n: i32, w_mul: f32, f0: f32, f1: f32, f2: f32, f3: f32, wind: f32 }
 
 /// One grass layer: tufts placed by a compute pass, drawn with an indirect instance count.
 struct Grass { layer: GrassLayer, tufts: Buf, args: Buf }
@@ -168,6 +168,14 @@ pub struct Renderer {
     hemi_base: (Vec4, Vec4),
     moon_dir_last: Vec3,
     scorches: Vec<(Vec3, f32)>,       // position, age
+    // daybreak (Phase 11): one state t from 0 (storm night) to 1 (morning after), 20 s either way
+    pub day_t: f32,
+    cool_w: (f32, f32),
+    pub day_target: f32,
+    rain_level: f32,
+    fire_k: f32,
+    smoke_k: f32,
+    fog_p: [f32; 4],                  // height fog density, falloff, rain mist, world-edge ring
     last_time: f32,
     frame_no: u64,
     hdr: Option<Tex>,
@@ -309,7 +317,7 @@ impl Renderer {
         let blade_ib = buffer(dev, &bi);
         let grass = [(0.085f32, 16.0f32, 1.0f32, [0.0f32, 0.01, 13.0, 16.0]), (0.22, 36.0, 2.0, [13.0, 16.0, 28.0, 35.0])].iter().map(|&(sp, ext, wm, f)| {
             let n = (2.0 * ext / sp).round() as i32;
-            let layer = GrassLayer { spacing: sp, n, w_mul: wm, f0: f[0], f1: f[1], f2: f[2], f3: f[3], pad: 0.0 };
+            let layer = GrassLayer { spacing: sp, n, w_mul: wm, f0: f[0], f1: f[1], f2: f[2], f3: f[3], wind: 1.0 };
             let tufts = unsafe { dev.newBufferWithLength_options((n * n) as usize * 48, MTLResourceOptions::StorageModePrivate) }.expect("tufts");
             let args = buffer(dev, &[bi.len() as u32, 0, 0, 0, 0]);
             Grass { layer, tufts, args }
@@ -482,7 +490,8 @@ impl Renderer {
         let w = &meta["lm_terrain_cool"]["weights"];
         // Night values of the web viewer (v11): moon 0.08 / 1.1, sky 0.3 / 0.8, braziers ~1 (flicker comes later).
         let (moon, sky) = (0.08 / 1.1, 0.3 / 0.8);
-        let cool_t = w["moon"].as_f64().unwrap() as f32 * moon + w["sky"].as_f64().unwrap() as f32 * sky;
+        let cool_w = (w["moon"].as_f64().unwrap() as f32, w["sky"].as_f64().unwrap() as f32);
+        let cool_t = cool_w.0 * moon + cool_w.1 * sky;
         let frame = Frame {
             view_proj: Mat4::IDENTITY, cam_pos: Vec4::ZERO,
             lm_k: [k("lm_temple_moon"), k("lm_temple_sky"), k("lm_temple_brazierL"), k("lm_temple_brazierR"), k("lm_terrain_cool"), k("lm_terrain_braziers")],
@@ -499,7 +508,7 @@ impl Renderer {
             moon_vp: ortho(-42.0, 42.0, -42.0, 42.0, 1.0, 180.0) * look_at(Vec3::new(-42.0, 52.0, 22.0), Vec3::ZERO, Vec3::Y),
             face_vp: [Mat4::IDENTITY; 12],
             inv_view_proj: Mat4::IDENTITY, flame: Vec4::new(1.125, 0.0, 0.0, 0.0),   // v11 WIND_U = wind.x * 0.25
-            rain: Vec4::new(RAIN_LEVEL, 0.0, 0.0, 0.0), view: Mat4::IDENTITY, proj: Mat4::IDENTITY, screen: Vec4::ONE, flash_dir: Vec4::Y, strike: Vec4::ZERO,
+            rain: Vec4::new(RAIN_LEVEL, 0.0, 0.0, 0.0), view: Mat4::IDENTITY, proj: Mat4::IDENTITY, screen: Vec4::ONE, flash_dir: Vec4::Y, strike: Vec4::ZERO, day: Vec4::new(0.0, 0.0, 1.0, 1.0), sun_dir: Vec4::Y, sun_col: Vec4::ONE,
         };
         let mut frame = frame;
         frame.occ.z = match std::env::var("TEMPLE_DEBUG").as_deref() { Ok("shadow") => 1.0, Ok("bowl") => 2.0, Ok("moon") => 3.0, Ok("nan") => 4.0, _ => 0.0 };
@@ -509,7 +518,7 @@ impl Renderer {
             scene.meshes.len(), scene.vertices.len(), scene.indices.len() / 3, counts[0], counts[1], counts[2], counts[3], counts[4], counts[5]);
         Renderer { device, scene_pso, tone_pso, tone_pso_capture, depth_state, s_rep, s_clamp, vb, ib, draws, textures, shadow_pso, moon_pso, shadow_depth_state, brz_shadow, moon_shadow, brz_static, moon_static, live_dynamic: false, damage: Damage { n: 0, ns: 0, pad: [0; 2], pts: [Vec4::ZERO; 96], scorch: [Vec4::ZERO; 20] }, local_centers: scene.meshes.iter().map(|m| m.local_center).collect(), radii: scene.meshes.iter().map(|m| m.radius).collect(), dyn_rocks: Vec::new(), rest_sig: 0, rest_frame: 0, trample, moon_dirty: true, brz_dirty: true, casters, fires, rng: Rng(0x9E3779B97F4A7C15),
             sky_pso, flame_pso, sky_depth_state, flame_depth_state, flipbook, flames: Vec::new(), bloom_k, bloom: Vec::new(), rain_pso, rain_near, rain_far, rain_on: std::env::var("TEMPLE_NORAIN").is_err(), parts, part_gpu, part_k, part_pso, drips, mist_timer: -1.0, bursts: [false; 2], occ3d, fog_scat, fog_integ, fog_k, fog_ping: 0, fog_frame: 0, fog_prev: None, flash: Vec4::new(0.0, 1.0, 0.0, 0.0),
-            bolt_pso, bolt_segs, bolt_n: 0, bolt_u: BoltU { t: 0.0, stroke: 0.0, lead: 0.0, on: 0.0 }, hemi_base: (Vec4::ZERO, Vec4::ZERO), moon_dir_last: Vec3::ZERO, scorches: Vec::new(),
+            bolt_pso, bolt_segs, bolt_n: 0, bolt_u: BoltU { t: 0.0, stroke: 0.0, lead: 0.0, on: 0.0 }, hemi_base: (Vec4::ZERO, Vec4::ZERO), moon_dir_last: Vec3::ZERO, scorches: Vec::new(), day_t: 0.0, cool_w, day_target: 0.0, rain_level: RAIN_LEVEL, fire_k: 1.0, smoke_k: 0.0, fog_p: [0.025, 0.3, 0.08, 0.035],
             grass_pso, grass_fill, grass, blade_vb, blade_ib, fine_h, grass_on: std::env::var("TEMPLE_NOGRASS").is_err(), last_time: 0.0, frame_no: 0, hdr: None, depth: None, nrm: None, ssr: None, ssr_k, ssr_on: std::env::var("TEMPLE_NOSSR").is_err(), size: (0, 0), frame, exposure: 1.3, stats }
     }
 
@@ -538,7 +547,7 @@ impl Renderer {
             } else { b.flare = 0.0; }
             let n = |f: f32, k: f32| (vnoise3(time * f, b.seed, k) - 0.5) * 2.0;
             b.fl = (0.8 + n(0.55, 1.0) * 0.10 + n(3.2, 2.0) * 0.12 + n(17.0, 3.0) * 0.05 + b.flare).max(0.4);
-            let intensity = FIRE_INTENSITY * b.fl * (1.0 - RAIN_LEVEL * 0.15);
+            let intensity = FIRE_INTENSITY * b.fl * (1.0 - self.rain_level * 0.15) * self.fire_k;   // dies out at daybreak
             let col = dim.lerp(bright, ((b.fl - 0.55) / 0.8).clamp(0.0, 1.0));
             let lp = b.base + Vec3::new((vnoise3(time * 2.3, b.seed, 5.0) - 0.5) * 0.12, 2.1 + b.flare * 0.25, (vnoise3(time * 2.3, b.seed, 6.0) - 0.5) * 0.12);
             let li = if b.base.x < 0.0 { 0 } else { 1 };
@@ -550,7 +559,7 @@ impl Renderer {
             if li == 0 { self.frame.lmu.z = intensity / 28.0; } else { self.frame.lmu.w = intensity / 28.0; }
             // two billboards per brazier, half a loop apart (v11 Phase 5.3), standing on the coal bed
             for (j, (k, ph, sp)) in [(1.0f32, 0.0f32, 1.0f32), (0.82, 32.0, 0.9)].into_iter().enumerate() {
-                let f = FlameInst { pos: (b.base + Vec3::new(0.0, 1.16 + 1.2 * k, 0.0)).extend(1.0), size: Vec4::new(1.6 * k, 2.4 * k, 0.0, 0.0), anim: Vec4::new(ph, sp, b.fl, 0.0) };
+                let f = FlameInst { pos: (b.base + Vec3::new(0.0, 1.16 + 1.2 * k, 0.0)).extend(1.0), size: Vec4::new(1.6 * k, 2.4 * k, 0.0, 0.0), anim: Vec4::new(ph, sp, b.fl * self.fire_k, 0.0) };
                 let slot = li * 2 + j; if self.flames.len() <= slot { self.flames.resize(slot + 1, f); } self.flames[slot] = f;
             }
         }
@@ -729,6 +738,10 @@ impl Renderer {
         for i in 0..2 {
             let f = &self.fires[i]; let bp = f.base + Vec3::new(0.0, 1.38, 0.0); let flare = f.flare;
             let li = if f.base.x < 0.0 { 0 } else { 1 };
+            if self.smoke_k > 0.02 && rand(0.0, 1.0) < self.smoke_k * dt * 14.0 {   // rising grey smoke from the dying fire
+                self.parts[SMOKE].emit(bp + Vec3::new(rand(-0.2, 0.2), 0.5, rand(-0.2, 0.2)), Vec3::new(rand(-0.15, 0.15), rand(0.5, 0.9), rand(-0.15, 0.15)), rand(5.0, 8.0), 0.3, 1.8, [0.35, 0.34, 0.33, 0.35], 0.0, 0.0);
+            }
+            if self.fire_k < 0.02 { continue; }
             let mut spark = |sys: &mut System, rand: &mut dyn FnMut(f32, f32) -> f32, boost: f32| {
                 let rr = 0.42 * rand(0.0, 1.0).sqrt(); let a = rand(0.0, 6.283); let high = rand(0.0, 1.0) < 0.04 + boost * 0.08;
                 sys.emit(bp + Vec3::new(a.cos() * rr, -0.02, a.sin() * rr), Vec3::new(rand(-0.35, 0.35), if high { rand(2.2, 3.2) } else { rand(0.5, 1.4) }, rand(-0.35, 0.35)),
@@ -741,11 +754,12 @@ impl Renderer {
                 self.parts[SMOKE].emit(bp + Vec3::new(rand(-0.15, 0.15), 1.5 + flare * 0.3, rand(-0.15, 0.15)), Vec3::new(rand(-0.1, 0.1), rand(0.4, 0.8), rand(-0.1, 0.1)),
                     rand(4.0, 6.5), 0.35 * k, 2.0 * k, [0.11, 0.08, 0.06, 0.32], 0.0, 0.0);
             }
-            if rand(0.0, 1.0) < dt * 10.0 * RAIN_LEVEL {                         // steam where the rain meets the coals
+            if self.fire_k < 0.02 { continue; }
+            if rand(0.0, 1.0) < dt * 10.0 * self.rain_level {                         // steam where the rain meets the coals
                 self.parts[SMOKE].emit(bp + Vec3::new(rand(-0.4, 0.4), 0.05, rand(-0.4, 0.4)), Vec3::new(0.0, rand(1.2, 2.2), 0.0), rand(0.8, 1.5), 0.12, 0.55, [0.55, 0.55, 0.58, 0.22], 0.0, 0.0);
             }
         }
-        if !self.drips.is_empty() && rand(0.0, 1.0) < dt * 40.0 {               // ~40 drips per second
+        if !self.drips.is_empty() && rand(0.0, 1.0) < dt * 40.0 * self.frame.lm_gain.w {               // ~40 drips per second
             for _ in 0..(1 + (rand(0.0, 2.0) as usize)) {
                 let q = self.drips[(rand(0.0, 1.0) * self.drips.len() as f32) as usize % self.drips.len()];
                 self.parts[DRIPS].emit(q + Vec3::new(rand(-0.03, 0.03), 0.0, rand(-0.03, 0.03)), Vec3::new(0.0, -0.2, 0.0), rand(0.6, 1.4), 0.012, 0.01, [0.55, 0.6, 0.7, 1.0], 0.0, 0.0);
@@ -847,7 +861,7 @@ impl Renderer {
         let alpha = if self.fog_prev.is_none() { 1.0 } else if self.flash.w > 0.05 { 0.5 } else { 0.12 };   // lightning: little history
         let v = VFParams {
             inv_proj: proj.inverse(), cam_world: view.inverse(), prev_view_proj: pp * pv, prev_view: pv,
-            hfog: Vec4::new(0.025, 0.3, 0.0, 0.004), misc: Vec4::new(0.6, 0.08, 0.035, alpha),
+            hfog: Vec4::new(self.fog_p[0], self.fog_p[1], 0.0, 0.004), misc: Vec4::new(0.6, self.fog_p[2], self.fog_p[3], alpha),
             amb: (self.frame.fog.truncate() / 0.9).extend(jitter), flash: self.flash,
             occ0: Vec4::new(-20.0, -1.0, -20.0, 0.4), occ_n: Vec4::new(100.0, 30.0, 100.0, 0.0),
         };
@@ -916,6 +930,55 @@ impl Renderer {
             e.dispatchThreads_threadsPerThreadgroup(MTLSize { width: hdr.width(), height: hdr.height(), depth: 1 }, MTLSize { width: 16, height: 16, depth: 1 });
             e.endEncoding();
         }
+    }
+
+    /// v11 Phase 11 applyDay: sun, sky, exposure, fog, mist, wind, rain, fire, smoke, wetness — all curves of one state t.
+    pub fn apply_day(&mut self, dt: f32) {
+        let ss = |a: f32, b: f32, x: f32| { let t = ((x - a) / (b - a)).clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) };
+        let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        if self.day_t != self.day_target {
+            self.day_t = if self.day_target > self.day_t { (self.day_t + dt / 20.0).min(self.day_target) } else { (self.day_t - dt / 20.0).max(self.day_target) };
+        }
+        let t = self.day_t;
+        let d = ss(0.15, 0.75, t);
+        let el = lerp(-10.0, 28.0, ss(0.2, 1.0, t)).to_radians();
+        let dawn = ss(0.2, 0.45, t) * (1.0 - ss(0.6, 0.9, t));
+        let sun_dir = Vec3::new(0.82 * el.cos(), el.sin(), 0.48 * el.cos()).normalize();
+        let sun_col = Vec3::new(1.0, 0.55, 0.3).lerp(Vec3::new(1.0, 0.88, 0.72), ss(0.03, 0.35, el));
+        self.frame.day = Vec4::new(d, dawn, 1.0 - ss(0.1, 0.7, t), self.frame.day.w);
+        self.frame.sun_dir = sun_dir.extend(0.0); self.frame.sun_col = sun_col.extend(0.0);
+        let mut moon_i = self.frame.moon_col.truncate().length() / srgb_to_linear(0x9db3e0).length();   // current moon / flash intensity
+        let mut hemi_i = 0.3 * self.frame.hemi_sky.length() / self.hemi_base.0.length().max(1e-6);
+        if d > 0.001 {                                                // the moon light becomes the sun
+            let dir = sun_dir;
+            if dir.distance(self.moon_dir_last) > 0.002 {
+                self.moon_dir_last = dir; self.frame.moon_dir = dir.extend(0.0);
+                self.frame.moon_vp = ortho(-42.0, 42.0, -42.0, 42.0, 1.0, 180.0) * look_at(dir * 80.0, Vec3::ZERO, Vec3::Y);
+                self.moon_dirty = true;
+            }
+            moon_i = lerp(moon_i, 6.0 * ss(-0.03, 0.26, el), d);
+            let col = srgb_to_linear(0x9db3e0).lerp(sun_col, d);
+            self.frame.moon_col = (col * moon_i).extend(0.0);
+            hemi_i = lerp(hemi_i, 0.9 * (0.25 + 0.75 * ss(-0.05, 0.3, el)), d);
+            let k = hemi_i / 0.3; self.frame.hemi_sky = self.hemi_base.0 * k; self.frame.hemi_ground = self.hemi_base.1 * k;
+            self.flash = dir.extend((moon_i - 0.08).max(0.0) * (1.0 - d * 0.85));   // by day: sun shafts in the mist
+        }
+        // baked light: the moon's comes from the wrong side by day
+        let lmu_moon = lerp(moon_i / 1.1, 0.0, d); let lmu_sky = hemi_i / 0.8;
+        self.frame.lmu.x = lmu_moon; self.frame.lmu.y = lmu_sky;
+        self.frame.lm_gain.z = self.cool_w.0 * lmu_moon + self.cool_w.1 * lmu_sky;
+        self.exposure = lerp(1.3, 0.75, d);
+        let fog = srgb_to_linear(0x1c2430).lerp(Vec3::new(0.55, 0.42, 0.42), dawn * 0.6).lerp(Vec3::new(0.5, 0.56, 0.64), d * (1.0 - dawn * 0.5));
+        self.frame.fog = fog.extend(self.frame.fog.w);
+        let mist_up = (std::f32::consts::PI * ((t - 0.25) / 0.7).clamp(0.0, 1.0)).sin();   // morning mist: thick and low, then lifting
+        self.fog_p = [lerp(0.025, 0.006, d) + 0.03 * mist_up, lerp(0.3, 0.6, d), lerp(0.08, 0.015, d), lerp(0.035, 0.02, d)];
+        for g in self.grass.iter_mut() { g.layer.wind = lerp(1.0, 0.35, d); }
+        self.rain_level = RAIN_LEVEL * (1.0 - ss(0.0, 0.25, t));
+        self.fire_k = 1.0 - ss(0.25, 0.45, t);
+        self.smoke_k = ss(0.3, 0.45, t) * (1.0 - ss(0.6, 0.85, t));
+        self.frame.rain.x = self.rain_level;
+        self.frame.lm_gain.w = (self.rain_level / 0.6).min(1.0).max(0.85 * d);   // still wet the morning after
+        self.frame.day.w = if self.fire_k > 0.02 { (self.fires[0].fl + self.fires[1].fl) * 0.5 * self.fire_k.max(0.06) } else { 0.06 };
     }
 
     /// Tufts drawn in the last completed frame, per layer.
@@ -1013,8 +1076,8 @@ impl Renderer {
             e.setVertexBytes_length_atIndex(NonNull::new(self.flames.as_ptr() as *mut c_void).unwrap(), std::mem::size_of::<FlameInst>() * self.flames.len(), 0);
             e.setVertexBytes_length_atIndex(fr, fsz, 1);
             e.setFragmentTexture_atIndex(Some(&self.flipbook), 0);
-            if std::env::var("TEMPLE_NOFLAMES").is_err() { e.drawPrimitives_vertexStart_vertexCount_instanceCount(MTLPrimitiveType::TriangleStrip, 0, 4, self.flames.len()); }
-            if self.rain_on {
+            if std::env::var("TEMPLE_NOFLAMES").is_err() && self.fire_k > 0.02 { e.drawPrimitives_vertexStart_vertexCount_instanceCount(MTLPrimitiveType::TriangleStrip, 0, 4, self.flames.len()); }
+            if self.rain_on && self.rain_level > 0.01 {
                 let near = RainLayer { b: 34.0, h: 22.0, y_off: 0.4, layer: 0.0 };
                 let far = RainLayer { b: 140.0, h: 30.0, y_off: 0.3, layer: 1.0 };
                 let occ = &self.textures[15];

@@ -1,6 +1,6 @@
 //! Temple of the Storm — native Metal viewer (Phase 12).
 //! 12.1: window, CAMetalLayer, frame timing.  12.2: the Blender scene with its baked lighting, measurement shots.
-//! Keys: 1-8 measurement shots, B boulders, R reset, L lightning, T strike the temple, G grass, N rain, Esc quits.  Env: TEMPLE_ASSETS (folder), TEMPLE_SHOT (name), TEMPLE_CAPTURE (png path),
+//! Keys: 1-8 measurement shots, B boulders, R reset, L lightning, T strike the temple, Y day/night, G grass, N rain, Esc quits.  Env: TEMPLE_ASSETS (folder), TEMPLE_SHOT (name), TEMPLE_CAPTURE (png path),
 //! TEMPLE_EXIT_AFTER (seconds, prints a JSON summary).
 #![allow(unused_unsafe)]
 
@@ -122,12 +122,16 @@ impl App {
             g.renderer.set_damage(&g.physics.damage);
             let mut fx = std::mem::take(&mut g.physics.effects);
             let dtl = (cpu_ms / 1000.0).min(0.1) as f32;
-            if self.lightning_on {
+            let night = g.renderer.day_t < 0.05;                      // calm by day: no lightning, no waves (Phase 11)
+            if !night { g.physics.next_wave = g.physics.next_wave.max(3.0); g.lightning.flash = 0.0; }
+            if self.lightning_on && night {
                 let ph = &g.physics;
                 g.lightning.update(dtl, cam.pos, &|x, z| ph.height_at(x, z));
                 for &p in &g.lightning.impacts { fx.push((p, 1.2, 3, 0.0)); }
                 g.renderer.apply_lightning(&g.lightning, dtl);
             }
+            if !(self.lightning_on && night) { g.renderer.apply_lightning(&g.lightning, dtl); }
+            g.renderer.apply_day(dtl);
             let ph = &g.physics;
             g.renderer.update_particles((cpu_ms / 1000.0).min(0.1) as f32, &fx, |x, z| ph.height_at(x, z));
             if g.physics.trample_dirty { g.renderer.set_trample(&g.physics.trample); g.physics.trample_dirty = false; }
@@ -197,6 +201,8 @@ impl ApplicationHandler for App {
         println!("{{\"physics_build_ms\":{:.0},\"loose\":{},\"lowered\":{}}}", phys_build, physics.loose.len(), physics.lowered);
         self.load_ms = t0.elapsed().as_secs_f64() * 1000.0;
         println!("{}", renderer.stats);
+        if let Ok(v) = std::env::var("TEMPLE_DAY") { let t: f32 = v.parse().unwrap_or(1.0); renderer.day_t = t; renderer.day_target = t; }
+        if std::env::var("TEMPLE_DAYBREAK").is_ok() { renderer.day_target = 1.0; }
         let lightning = lightning::Lightning::new(&sc);
         self.gpu = Some(Gpu { queue, layer, renderer, physics, scene: sc, lightning });
         self.window = Some(window);
@@ -222,6 +228,7 @@ impl ApplicationHandler for App {
                         match c.as_str() {
                             "g" => g.renderer.grass_on = !g.renderer.grass_on,
                             "n" => g.renderer.rain_on = !g.renderer.rain_on,
+                            "y" => g.renderer.day_target = if g.renderer.day_target < 0.5 { 1.0 } else { 0.0 },
                             "l" => { let ph = &g.physics; let cam = Vec3::from(SHOTS[self.shot].1); g.lightning.trigger(None, cam, &|x, z| ph.height_at(x, z)); }
                             "t" => { let ph = &g.physics; let cam = Vec3::from(SHOTS[self.shot].1); g.lightning.strike_temple(cam, &|x, z| ph.height_at(x, z)); }
                             "b" => g.physics.release(3),

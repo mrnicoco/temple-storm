@@ -34,6 +34,9 @@ struct Frame {
     float4 screen;          // drawable size (px)
     float4 flashDir;        // lightning: direction of the channel (sky glow)
     float4 strike;          // light at a temple impact: xyz, w intensity (v11 strikeLight, #cfd8ff)
+    float4 day;             // Phase 11: x day amount D, y dawn, z cloud cover, w coal glow
+    float4 sunDir;
+    float4 sunCol;
 };
 
 #define FOG_SLOT 24          // froxel grid: in-scatter (rgb) and transmittance (a), read by every material
@@ -499,7 +502,7 @@ static Surface coals(VOut in, constant Frame& F) {
     float3 p = in.pl;
     float crack = smoothstep(0.35, 0.6, worley3(p * 11.0));
     float pulse = noise3(p * 4.0 + float3(0.0, F.camPos.w * 0.7, 0.0)) * 0.5 + 0.5;
-    float glow = (crack * 0.85 + pulse * 0.3) * 1.0;             // fire signal 1 (the flicker comes with the fire, 12.5)
+    float glow = (crack * 0.85 + pulse * 0.3) * F.day.w;          // follows the fire (barely glowing once it dies at daybreak)
     Surface o;
     o.albedo = float3(0.03, 0.025, 0.022); o.rough = 0.95; o.metal = 0.0; o.n = normalize(in.nw); o.refl = 0.0;
     o.emissive = mix(float3(0.9, 0.12, 0.02), float3(1.0, 0.45, 0.08), saturate(glow)) * glow * 4.0;
@@ -589,7 +592,7 @@ fragment SceneOut fs_scene(VOut in [[stage_in]], constant Frame& F [[buffer(1)]]
 // A compute pass per layer places the tufts on the fine relief, keeps only those with grass, and only those in view
 // (frustum test), and appends them to a compact buffer with an indirect instance count: the vertex stage then runs only
 // for visible tufts. Each tuft is 3 thin blades of 5 triangles, shaped and blown by the storm wind in the vertex stage.
-struct GrassLayer { float spacing; int N; float wMul; float f0; float f1; float f2; float f3; float pad; };
+struct GrassLayer { float spacing; int N; float wMul; float f0; float f1; float f2; float f3; float wind; };   // wind: calmer by day
 struct Tuft { float4 a; float4 b; float4 c; };   // a: x, ground, z, height; b: angle, gust, trample, dry; c: ground grass colour
 
 constant float3 WIND = float3(4.5, 0.0, 2.2);
@@ -653,7 +656,7 @@ vertex GOut vs_grass(uint vid [[vertex_id]], uint iid [[instance_id]], const dev
     float w1 = sin(along * 0.45 - t * 3.2), w2 = sin(along * 1.3 + across * 0.6 - t * 5.5);
     float gustF = clamp(w1 * 0.35 + w2 * 0.25 + 0.5 + (bb.y - 0.8) * 0.5, 0.0, 1.4);
     float flutter = sin(t * (bb.x * 0.5 + 5.0) + bb.x * 5.0 + k * 1.9) * 0.25;
-    float blow = (gustF * 1.1 + 0.6) + flutter;
+    float blow = ((gustF * 1.1 + 0.6) + flutter) * G.wind;
     float3 perpD = float3(-wdir.z, 0.0, wdir.x);
     float3 bendDir = normalize(wdir * max(blow, 0.05) + perpD * (flutter * 1.6) + leanD * 0.2 + leanD * (bb.z * 2.0));
     float phi = clamp((blow * 0.9 + 0.2 + k * 0.12 + bb.z * 1.35) * ab.y, 0.0, 1.5);
@@ -706,8 +709,21 @@ fragment SceneOut fs_sky(SkyOut in [[stage_in]], constant Frame& F [[buffer(1)]]
     col = mix(col, cloudCol, cloud * smoothstep(-0.05, 0.12, d.y));
     float fl = pow(max(dot(d, F.flashDir.xyz), 0.0), 5.0);           // lightning lights the clouds from the channel's side
     col += float3(0.55, 0.62, 0.85) * F.rain.y * (fl * 2.2 + 0.12) * (cloud * 1.2 + 0.35);
+    float3 night = mix(F.fog.rgb, col, smoothstep(-0.03, 0.2, d.y));
+    float3 outc = night;
+    if (F.day.x > 0.001) {                                           // daybreak (Phase 11): blue sky, pink dawn, the sun, clouds parting
+        float mu = max(dot(d, F.sunDir.xyz), 0.0);
+        float3 sky = mix(float3(0.55, 0.62, 0.72), float3(0.16, 0.32, 0.62), smoothstep(0.0, 0.55, d.y));
+        sky = mix(sky, sky * float3(1.25, 0.8, 0.85), F.day.y * 0.6);
+        sky += float3(1.0, 0.55, 0.32) * F.day.y * pow(mu, 4.0) * (1.0 - smoothstep(0.0, 0.45, d.y)) * 1.4;
+        float dc = smoothstep(mix(0.32, 0.62, 1.0 - F.day.z), 0.85, c1 * 0.65 + c2 * 0.5);
+        float3 dCloud = mix(float3(0.45, 0.47, 0.52), float3(1.0, 0.97, 0.93), c2) * mix(float3(1.0), float3(1.2, 0.8, 0.75), F.day.y) * (pow(mu, 2.0) * 0.5 + 0.6);
+        sky = mix(sky, dCloud, dc * smoothstep(-0.05, 0.12, d.y));
+        sky += F.sunCol.rgb * (pow(mu, 900.0) * 30.0 + pow(mu, 12.0) * 0.6) * (1.0 - dc * 0.85);
+        outc = mix(night, mix(float3(0.5, 0.56, 0.64), sky, smoothstep(-0.03, 0.2, d.y)), F.day.x);
+    }
     float4 I = fogFar(in.pos.xy, F, fogG);                          // veiled like the farthest ground (80 m)
-    SceneOut o; o.color = float4(mix(F.fog.rgb, col, smoothstep(-0.03, 0.2, d.y)) * I.w + I.xyz, 1.0); o.nrm = 0.0; return o;
+    SceneOut o; o.color = float4(outc * I.w + I.xyz, 1.0); o.nrm = 0.0; return o;
 }
 
 // ================= flames (v11 Phase 5.3): the Blender fire simulation as a looping flipbook, two billboards per brazier =================

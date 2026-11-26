@@ -185,3 +185,9 @@ Port of the v11 setup (three.js SSRNode on an MRT channel): the scene pass now w
 **Not ported:** roughness-dependent blur (the puddles' roughness is 0.03, so it barely mattered in v11).
 
 **Cost** (GPU ms with / without): wide 16.6 / 15.3, brazier 14.7 / 13.5, rain 10.0 / 9.2, plaza 9.9 / 8.3: about 1-1.5 ms, against ~7.5 ms in v11. The baseline itself rose by ~1-2 ms (second render target and stored depth, at 2560×1440); other applications were running during these measurements. Key: `TEMPLE_NOSSR=1`.
+
+## 12.5e Daybreak (v11 Phase 11)
+
+One state t from 0 (storm night) to 1 (morning after the storm), 20 s either way, key `Y` (`TEMPLE_DAY=t` to start at a given t, `TEMPLE_DAYBREAK=1` to start the transition). Every element follows its v11 curve of t: the sun rises from -10° to 28° and the moon light becomes the sun (intensity up to 6, its colour from red-orange to early-morning gold, with its shadows: the static sun map follows the new direction), sky light up to 0.9; the baked moon is faded out (it comes from the wrong side by day); exposure 1.3 → 0.75; the sky turns blue with a pink dawn, the sun's disk and glow, clouds parting; the fog colour goes through dawn pink to day grey-blue; a thick, low morning mist that lifts; lighter rain mist and world-edge ring; the grass wind calms (×0.35); the rain stops, the braziers die out (light, flames, sparks) with rising grey smoke, the coals barely glow; the ground stays wet (0.85); no lightning and no boulder waves by day; sun shafts in the mist.
+
+**Measurements** (2560×1440, vsync, lightning and waves off): night wide 67.2 FPS 14.7 ms, night brazier 78.2 FPS 12.6 ms, night field 89.7 FPS 10.8 ms, day wide 74.1 FPS 13.3 ms, day brazier 85.4 FPS 11.3 ms, day field 95.0 FPS 10.2 ms.
