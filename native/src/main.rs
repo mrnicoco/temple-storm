@@ -1,6 +1,7 @@
 //! Temple of the Storm — native Metal viewer (Phase 12).
 //! 12.1: window, CAMetalLayer, frame timing.  12.2: the Blender scene with its baked lighting, measurement shots.
-//! Keys: WASD/ZQSD + arrows + Shift to move, drag to look, F fullscreen, 1-8 measurement shots, B boulders, R reset, L lightning, T strike the temple, Y day/night, G grass, N rain, Esc quits.  Env: TEMPLE_ASSETS (folder), TEMPLE_SHOT (name), TEMPLE_CAPTURE (png path),
+//! Keys: WASD/ZQSD + arrows + Shift to move, drag to look, M menu, P stats, F fullscreen, 1-8 viewpoints, B boulders, R reset, L lightning,
+//! T strike the temple, Y day/night, C endless land, N particle density, G grass, Esc quits.  Env: TEMPLE_ASSETS (folder), TEMPLE_SHOT (name), TEMPLE_CAPTURE (png path),
 //! TEMPLE_EXIT_AFTER (seconds, prints a JSON summary).
 #![allow(unused_unsafe)]
 
@@ -9,6 +10,7 @@ mod particles;
 mod physics;
 mod render;
 mod scene;
+mod ui;
 
 use std::time::Instant;
 
@@ -63,6 +65,14 @@ struct App {
     capture_at: f64,
     lightning_on: bool,
     free: Option<FreeCam>,
+    ui: ui::Ui,
+    menu: bool,
+    stats_on: bool,
+    cursor: (f32, f32),
+    slider_drag: bool,
+    stats_lines: Vec<String>,
+    worst_ms: f64,
+    last_fps: f64,
 }
 
 fn attach_layer(window: &Window, device: &ProtocolObject<dyn MTLDevice>) -> Retained<CAMetalLayer> {
@@ -85,6 +95,27 @@ fn attach_layer(window: &Window, device: &ProtocolObject<dyn MTLDevice>) -> Reta
 }
 
 impl App {
+    fn act(&mut self, a: ui::Action) {
+        let shot = self.shot;
+        let Some(g) = &mut self.gpu else { return };
+        let cam = self.free.as_ref().map(|f| f.pos).unwrap_or(Vec3::from(SHOTS[shot].1));
+        match a {
+            ui::Action::Menu => self.menu = !self.menu,
+            ui::Action::Release => { let n = 2 + (g.physics.time.fract() * 2.0) as usize; g.physics.release(n.min(3)); }
+            ui::Action::Lightning => { let ph = &g.physics; g.lightning.trigger(None, cam, &|x, z| ph.height_at(x, z)); }
+            ui::Action::Temple => { let ph = &g.physics; g.lightning.strike_temple(cam, &|x, z| ph.height_at(x, z)); }
+            ui::Action::Reset => { g.physics.build(&g.scene); for l in &g.physics.loose { g.renderer.set_piece_model(l.mesh, g.physics.loose_model(l)); } g.renderer.clear_scorches(); }
+            ui::Action::Day => g.renderer.day_target = if g.renderer.day_target < 0.5 { 1.0 } else { 0.0 },
+            ui::Action::Land => g.renderer.land_on = !g.renderer.land_on,
+            ui::Action::Density => g.renderer.dense = !g.renderer.dense,
+            ui::Action::Stats => self.stats_on = !self.stats_on,
+            ui::Action::Auto => g.physics.auto_waves = !g.physics.auto_waves,
+            ui::Action::Freq => { g.lightning.frequent = !g.lightning.frequent; }
+            ui::Action::Hq => g.renderer.hq = !g.renderer.hq,
+            ui::Action::Rain => { g.renderer.rain_base = self.ui.slider_value(self.cursor.0); }
+        }
+    }
+
     fn camera(&self) -> Camera {
         if let Some(f) = &self.free { return Camera { pos: f.pos, target: f.pos + f.dir(), fov_y_deg: 38.0 }; }
         let (_, p, t) = SHOTS[self.shot];
@@ -139,6 +170,17 @@ impl App {
             g.renderer.update_particles((cpu_ms / 1000.0).min(0.1) as f32, &fx, |x, z| ph.height_at(x, z));
             if g.physics.trample_dirty { g.renderer.set_trample(&g.physics.trample); g.physics.trample_dirty = false; }
         }
+        if let (Some(g), Some(w)) = (&mut self.gpu, &self.window) {
+            let sz = w.inner_size();
+            let st = ui::State { menu: self.menu, day: g.renderer.day_target > 0.5, land: g.renderer.land_on, dense: g.renderer.dense, stats: self.stats_on,
+                rain: g.renderer.rain_base, auto: g.physics.auto_waves, freq: g.lightning.frequent, hq: g.renderer.hq,
+                sub: format!("{} pieces · {:.0} FPS", g.physics.frac.len() + g.physics.boulders.len(), self.last_fps) };
+            let stats = if self.stats_on { Some(self.stats_lines.clone()) } else { None };
+            let refresh_stats = self.stats_on && self.stats.frames == 1;
+            self.ui.update(&st, (sz.width as f32, sz.height as f32), w.scale_factor() as f32, if refresh_stats || self.ui.layers[3].is_none() { stats.as_deref() } else { None });
+            if !self.stats_on { self.ui.layers[3] = None; }
+            g.renderer.set_ui(&mut self.ui.layers);
+        }
         let take_capture = self.capture.is_some() && self.start.elapsed().as_secs_f64() > self.capture_at;
         let Some(g) = &mut self.gpu else { return false };
         if take_capture {
@@ -165,6 +207,7 @@ impl App {
         }
         let st = &mut self.stats;
         st.frames += 1; st.total_frames += 1; st.cpu_ms_sum += cpu_ms;
+        self.worst_ms = self.worst_ms.max(cpu_ms);
         let ws = *st.window_start.get_or_insert(now);
         let span = (now - ws).as_secs_f64();
         if span >= 0.5 {
@@ -174,6 +217,21 @@ impl App {
                 w.set_title(&format!("Temple of the Storm — native Metal | shot {} | {:.1} FPS | GPU {:.2} ms | physics {:.2} ms | tufts {:?}", SHOTS[self.shot].0, fps, gpu, self.phys_ms, self.tufts));
             }
             self.report.push((fps, gpu));
+            self.last_fps = fps;
+            if let Some(g) = &self.gpu {
+                let tufts: u32 = self.tufts.iter().sum();
+                self.stats_lines = vec![
+                    format!("FPS          {:.0}", fps),
+                    format!("worst frame  {:.1} ms", self.worst_ms),
+                    format!("CPU / frame  {:.2} ms", st.cpu_ms_sum / st.frames as f64),
+                    format!("GPU / frame  {:.2} ms", gpu),
+                    format!("physics      {:.2} ms", self.phys_ms),
+                    format!("pieces       {}", g.physics.frac.len() + g.physics.boulders.len()),
+                    format!("grass tufts  {}", tufts),
+                    format!("density      {}", if g.renderer.dense { "dense (v01)" } else { "v00" }),
+                ];
+            }
+            self.worst_ms = 0.0;
             *st = Stats { total_frames: st.total_frames, ..Default::default() };
         }
         false
@@ -227,9 +285,17 @@ impl ApplicationHandler for App {
                 if let Some(f) = &mut self.free { f.keys.remove(&code); }
             }
             WindowEvent::MouseInput { state, button: winit::event::MouseButton::Left, .. } => {
-                if let Some(f) = &mut self.free { f.drag = state == ElementState::Pressed; f.last = None; }
+                let pressed = state == ElementState::Pressed;
+                if pressed { if let Some(a) = self.ui.hit(self.cursor.0, self.cursor.1) {   // a click on the menu is not a camera drag
+                    if a == ui::Action::Rain { self.slider_drag = true; }
+                    self.act(a); return;
+                } }
+                if !pressed { self.slider_drag = false; }
+                if let Some(f) = &mut self.free { f.drag = pressed; f.last = None; }
             }
             WindowEvent::CursorMoved { position, .. } => {
+                self.cursor = (position.x as f32, position.y as f32);
+                if self.slider_drag { self.act(ui::Action::Rain); }
                 if let Some(f) = &mut self.free { if f.drag {
                     if let Some((x, y)) = f.last { f.yaw += ((position.x - x) * 0.0035) as f32; f.pitch = (f.pitch - ((position.y - y) * 0.0035) as f32).clamp(-1.4, 1.4); }
                     f.last = Some((position.x, position.y));
@@ -244,11 +310,14 @@ impl ApplicationHandler for App {
                         self.shot = d as usize - 1;
                         if self.free.is_some() { let (_, p, t) = SHOTS[self.shot]; self.free = Some(FreeCam::from_shot(p, t)); }
                     } }
+                    if c.as_str() == "m" { self.menu = !self.menu; }
+                    if c.as_str() == "p" { self.stats_on = !self.stats_on; }
                     if c.as_str() == "f" { if let Some(w) = &self.window { w.set_fullscreen(if w.fullscreen().is_some() { None } else { Some(winit::window::Fullscreen::Borderless(None)) }); } }
                     if let Some(g) = &mut self.gpu {
                         match c.as_str() {
                             "g" => g.renderer.grass_on = !g.renderer.grass_on,
-                            "n" => g.renderer.rain_on = !g.renderer.rain_on,
+                            "n" => g.renderer.dense = !g.renderer.dense,
+                            "c" => g.renderer.land_on = !g.renderer.land_on,
                             "y" => g.renderer.day_target = if g.renderer.day_target < 0.5 { 1.0 } else { 0.0 },
                             "l" => { let ph = &g.physics; let cam = Vec3::from(SHOTS[self.shot].1); g.lightning.trigger(None, cam, &|x, z| ph.height_at(x, z)); }
                             "t" => { let ph = &g.physics; let cam = Vec3::from(SHOTS[self.shot].1); g.lightning.strike_temple(cam, &|x, z| ph.height_at(x, z)); }
@@ -312,7 +381,8 @@ fn main() {
     let shot = std::env::var("TEMPLE_SHOT").ok().and_then(|s| SHOTS.iter().position(|x| x.0 == s)).unwrap_or(2);
     let el = EventLoop::new().expect("event loop");
     let now = Instant::now();
-    let mut app = App { window: None, gpu: None, start: now, last: now, stats: Stats::default(), pending: None, exit_after, capture, shot, report: Vec::new(), load_ms: 0.0, tufts: Vec::new(), phys_ms: 0.0, phys_peak: 0.0, lightning_on: std::env::var("TEMPLE_NOLIGHTNING").is_err(), free: None, capture_at: std::env::var("TEMPLE_CAPTURE_AT").ok().and_then(|v| v.parse().ok()).unwrap_or(2.0) };
+    let mut app = App { window: None, gpu: None, start: now, last: now, stats: Stats::default(), pending: None, exit_after, capture, shot, report: Vec::new(), load_ms: 0.0, tufts: Vec::new(), phys_ms: 0.0, phys_peak: 0.0, lightning_on: std::env::var("TEMPLE_NOLIGHTNING").is_err(), free: None, ui: ui::Ui::new(), menu: false, stats_on: false, cursor: (0.0, 0.0), slider_drag: false, stats_lines: Vec::new(), worst_ms: 0.0, last_fps: 0.0, capture_at: std::env::var("TEMPLE_CAPTURE_AT").ok().and_then(|v| v.parse().ok()).unwrap_or(2.0) };
+    app.menu = std::env::var("TEMPLE_MENU").is_ok(); app.stats_on = std::env::var("TEMPLE_STATS").is_ok();
     if std::env::var("TEMPLE_SHOT").is_err() { let (_, p, t) = SHOTS[2]; app.free = Some(FreeCam::from_shot(p, t)); }
     el.run_app(&mut app).expect("run");
     let r: Vec<_> = app.report.iter().skip(2).collect();

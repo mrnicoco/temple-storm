@@ -1127,3 +1127,15 @@ fragment float4 fs_tonemap(FsOut in [[stage_in]], texture2d<float> hdr [[texture
     col += (n - 0.5) * 0.045;
     return float4(saturate(col), 1.0);
 }
+
+// ---- interface (the v11 menu, stats, hint): premultiplied images over the final image ----
+struct UiQuad { float4 rect; float4 screen; };                     // x, y, w, h in pixels; screen size
+struct UiOut { float4 pos [[position]]; float2 uv; };
+vertex UiOut vs_ui(uint vid [[vertex_id]], constant UiQuad& q [[buffer(0)]]) {
+    float2 uv = float2(vid & 1, vid >> 1), p = q.rect.xy + uv * q.rect.zw;
+    UiOut o; o.pos = float4(p.x / q.screen.x * 2.0 - 1.0, 1.0 - p.y / q.screen.y * 2.0, 0.0, 1.0); o.uv = uv; return o;
+}
+fragment float4 fs_ui(UiOut in [[stage_in]], texture2d<float> t [[texture(0)]]) {
+    constexpr sampler s(filter::linear, address::clamp_to_edge);
+    return t.sample(s, in.uv);
+}

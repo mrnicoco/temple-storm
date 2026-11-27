@@ -33,6 +33,7 @@ pub struct Lightning {
     pub impacts: Vec<Vec3>,         // temple impacts this frame (particles, scorch)
     caps: Vec<(Vec3, f32)>,         // capital tops (centre, top height), highest first
     height_at: Vec<f32>,
+    pub frequent: bool,             // menu: 'Frequent lightning'
 }
 
 impl Lightning {
@@ -43,7 +44,7 @@ impl Lightning {
         }).collect();
         caps.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
         Lightning { rng: Rng(0xB01D_5EED), next_strike: 2.5, temple_timer: 16.0, strike: None, segs: Vec::new(), segs_dirty: false,
-            flash: 0.0, bolt: [0.0; 4], glow: 0.0, glow_pos: Vec3::ZERO, impacts: Vec::new(), caps, height_at: Vec::new() }
+            flash: 0.0, bolt: [0.0; 4], glow: 0.0, glow_pos: Vec3::ZERO, impacts: Vec::new(), caps, height_at: Vec::new(), frequent: false }
     }
 
     fn leader(&mut self, top: Vec3, bottom: Vec3) -> (Vec<(Vec3, Vec3, f32, f32)>, f32) {
@@ -108,7 +109,7 @@ impl Lightning {
     pub fn update(&mut self, dt: f32, cam: Vec3, ground: &dyn Fn(f32, f32) -> f32) {
         self.impacts.clear();
         self.next_strike -= dt;
-        if self.next_strike <= 0.0 { self.trigger(None, cam, ground); self.next_strike = self.rng.range(5.0, 13.0); }
+        if self.next_strike <= 0.0 { self.trigger(None, cam, ground); self.next_strike = if self.frequent { self.rng.range(1.5, 4.0) } else { self.rng.range(5.0, 13.0) }; }
         self.temple_timer -= dt;
         if self.temple_timer <= 0.0 && self.strike.is_none() { self.strike_temple(cam, ground); self.temple_timer = self.rng.range(17.0, 23.0); }
         self.flash = 0.0;

@@ -205,3 +205,9 @@ One state t from 0 (storm night) to 1 (morning after the storm), 20 s either way
 - Free camera for the download (v11 roaming keys, physical key codes so ZQSD works on AZERTY), `F` full screen.
 - Site: `site/v12-native-metal/` is a download page (screenshots from the app, controls, first-launch steps, SHA-256, orders of magnitude), not a viewer; home timeline entry `v12-native-metal`.
 - Hosting: GitHub release on this repository (user's choice); the repository is private for now, so the download link works once the user makes it public.
+
+## Hotfix after the release: the v11 menu (2026-11-27)
+
+The first release had keyboard shortcuts only; the v11 menu was missing (user's report). Now in the window, as in v11: the ☰ button (`M`), the panel (title, pieces and FPS; actions Release boulders `B`, Lightning `L`, Reset ruins `R`, Strike the temple `T`, Daybreak / Nightfall `Y`, Endless land v10 / v09 `C`, Dense / v00 particles `N`, Stats `P`; storm: rain slider, automatic boulder waves, frequent lightning, high quality), the hint at the bottom, and the stats overlay (`P`: FPS, worst frame, CPU and GPU per frame, physics, pieces, grass tufts, density). Drawn on the CPU (tiny-skia 0.12.0 for shapes, fontdue 0.9.5 for text, system fonts SF, Georgia, Menlo), redrawn only when something changes, laid over the final image by the GPU. A click on the menu does not move the camera.
+
+Settings as v11: 'High quality' off turns off the bloom and the brazier shadows and renders at half resolution (v11: pixel ratio 1 instead of up to 1.75); frequent lightning every 1.5-4 s; density changes the impact dust and gravel counts. Key change to match v11: `N` is the particle density (it toggled the rain); the rain is set with the slider. 'Replay flythrough' and 'Sound' are not there (no intro, no sound in the native app).
