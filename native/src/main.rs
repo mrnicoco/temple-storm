@@ -5,6 +5,7 @@
 //! TEMPLE_EXIT_AFTER (seconds, prints a JSON summary).
 #![allow(unused_unsafe)]
 
+mod intro;
 mod lightning;
 mod particles;
 mod physics;
@@ -73,6 +74,13 @@ struct App {
     stats_lines: Vec<String>,
     worst_ms: f64,
     last_fps: f64,
+    // cinematic flythrough (v10)
+    intro_t: Option<f32>,
+    intro_ev: usize,
+    title_on: bool,
+    title_a: f32,
+    title_sp: f32,
+    bars: f32,
 }
 
 fn attach_layer(window: &Window, device: &ProtocolObject<dyn MTLDevice>) -> Retained<CAMetalLayer> {
@@ -95,12 +103,55 @@ fn attach_layer(window: &Window, device: &ProtocolObject<dyn MTLDevice>) -> Reta
 }
 
 impl App {
+    fn start_intro(&mut self) {
+        self.intro_t = Some(0.0); self.intro_ev = 0; self.title_on = false; self.menu = false;
+        if let Some(f) = &mut self.free { f.keys.clear(); f.drag = false; }
+    }
+    /// v10 endIntro: back to free roaming at the last shot, a boulder wave in 6-10 s.
+    fn end_intro(&mut self) {
+        self.intro_t = None; self.title_on = false;
+        let (_, p, l) = intro::SHOTS[intro::SHOTS.len() - 1];
+        self.free = Some(FreeCam::from_shot(p, l));
+        if let Some(g) = &mut self.gpu { g.physics.next_wave = 6.0 + g.physics.time.fract() * 4.0; }
+    }
+    /// The flight's clock (real time) and its scripted events.
+    fn update_intro(&mut self, dt: f32) {
+        // bars and title ease like the v10 CSS transitions (1.6 s, 2.2 s, 7 s)
+        let ease = |cur: f32, target: f32, secs: f32| cur + (target - cur) * (1.0 - (-dt * 4.0 / secs).exp());
+        self.bars = ease(self.bars, if self.intro_t.is_some() { 0.11 } else { 0.0 }, 1.6);
+        self.title_a = ease(self.title_a, if self.title_on { 1.0 } else { 0.0 }, 2.2);
+        self.title_sp = ease(self.title_sp, if self.title_on { 0.5 } else { 0.32 }, 7.0);
+        let Some(t) = self.intro_t else { return };
+        let t = t + dt.min(0.1);
+        self.intro_t = Some(t);
+        while self.intro_ev < intro::EVENTS.len() && t >= intro::EVENTS[self.intro_ev].0 {
+            let ev = intro::EVENTS[self.intro_ev].1; self.intro_ev += 1;
+            let (cam, _) = intro::pose(t);
+            let Some(g) = &mut self.gpu else { continue };
+            let ph = &g.physics;
+            match ev {
+                intro::Event::Strike => g.lightning.trigger(None, cam, &|x, z| ph.height_at(x, z)),
+                intro::Event::StrikeTemple => g.lightning.strike_temple(cam, &|x, z| ph.height_at(x, z)),
+                intro::Event::TitleOn => self.title_on = true,
+                intro::Event::TitleOff => self.title_on = false,
+                intro::Event::Wave => g.physics.release_in(3, -56.0, -48.0),
+                intro::Event::GrazeRock => { let (x, z) = (-10.2, 17.0); let y = g.physics.height_at(x, z) + 1.05; g.physics.spawn(Vec3::new(x, y, z), 1.0, Vec3::new(-0.15, 0.0, -10.0)); }
+                intro::Event::ShatterRock => { let y = g.physics.height_at(-8.0, 12.5) + 6.0; g.physics.spawn(Vec3::new(-8.0, y, 12.5), 0.9, Vec3::new(0.5, -4.0, -1.0)); }
+            }
+        }
+        if let Some(g) = &mut self.gpu { g.physics.next_wave = g.physics.next_wave.max(1.0); }   // no automatic waves during the flight
+        if t >= intro::END { self.end_intro(); }
+    }
+
     fn act(&mut self, a: ui::Action) {
+        if a == ui::Action::Skip { self.end_intro(); return; }
+        if a == ui::Action::Replay { if let Some(g) = &mut self.gpu { g.physics.build(&g.scene); for l in &g.physics.loose { g.renderer.set_piece_model(l.mesh, g.physics.loose_model(l)); } g.renderer.clear_scorches(); } self.start_intro(); return; }
         let shot = self.shot;
         let Some(g) = &mut self.gpu else { return };
         let cam = self.free.as_ref().map(|f| f.pos).unwrap_or(Vec3::from(SHOTS[shot].1));
         match a {
             ui::Action::Menu => self.menu = !self.menu,
+            ui::Action::Skip | ui::Action::Replay => {}
             ui::Action::Release => { let n = 2 + (g.physics.time.fract() * 2.0) as usize; g.physics.release(n.min(3)); }
             ui::Action::Lightning => { let ph = &g.physics; g.lightning.trigger(None, cam, &|x, z| ph.height_at(x, z)); }
             ui::Action::Temple => { let ph = &g.physics; g.lightning.strike_temple(cam, &|x, z| ph.height_at(x, z)); }
@@ -117,6 +168,7 @@ impl App {
     }
 
     fn camera(&self) -> Camera {
+        if let Some(t) = self.intro_t { let (p, l) = intro::pose(t); return Camera { pos: p, target: l, fov_y_deg: 38.0 }; }
         if let Some(f) = &self.free { return Camera { pos: f.pos, target: f.pos + f.dir(), fov_y_deg: 38.0 }; }
         let (_, p, t) = SHOTS[self.shot];
         Camera { pos: Vec3::from(p), target: Vec3::from(t), fov_y_deg: 38.0 }
@@ -142,7 +194,8 @@ impl App {
             let gpu_ms = unsafe { (cb.GPUEndTime() - cb.GPUStartTime()) * 1000.0 };
             if gpu_ms > 0.0 { self.stats.gpu_ms_sum += gpu_ms; self.stats.gpu_n += 1; }
         }
-        if let (Some(f), Some(g)) = (&mut self.free, &self.gpu) { let ph = &g.physics; f.update((cpu_ms / 1000.0).min(0.1) as f32, |x, z| ph.height_at(x, z)); }
+        self.update_intro((cpu_ms / 1000.0).min(0.1) as f32);
+        if let (Some(f), Some(g), None) = (&mut self.free, &self.gpu, self.intro_t) { let ph = &g.physics; f.update((cpu_ms / 1000.0).min(0.1) as f32, |x, z| ph.height_at(x, z)); }
         let cam = self.camera();
         if let Some(g) = &mut self.gpu {
             let pt = Instant::now();
@@ -179,6 +232,8 @@ impl App {
             let refresh_stats = self.stats_on && self.stats.frames == 1;
             self.ui.update(&st, (sz.width as f32, sz.height as f32), w.scale_factor() as f32, if refresh_stats || self.ui.layers[3].is_none() { stats.as_deref() } else { None });
             if !self.stats_on { self.ui.layers[3] = None; }
+            self.ui.cine_layers(self.intro_t.is_some(), self.title_a, self.title_sp, self.bars);
+            g.renderer.bars = self.bars;
             g.renderer.set_ui(&mut self.ui.layers);
         }
         let take_capture = self.capture.is_some() && self.start.elapsed().as_secs_f64() > self.capture_at;
@@ -291,7 +346,7 @@ impl ApplicationHandler for App {
                     self.act(a); return;
                 } }
                 if !pressed { self.slider_drag = false; }
-                if let Some(f) = &mut self.free { f.drag = pressed; f.last = None; }
+                if let (Some(f), None) = (&mut self.free, self.intro_t) { f.drag = pressed; f.last = None; }
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = (position.x as f32, position.y as f32);
@@ -304,7 +359,8 @@ impl ApplicationHandler for App {
             WindowEvent::KeyboardInput { event: KeyEvent { logical_key, physical_key, state: ElementState::Pressed, .. }, .. } => {
                 if let (Some(f), PhysicalKey::Code(code)) = (&mut self.free, physical_key) { f.keys.insert(code); }
                 match logical_key {
-                Key::Named(NamedKey::Escape) => el.exit(),
+                Key::Named(NamedKey::Escape) => if self.intro_t.is_some() { self.end_intro(); } else { el.exit(); },
+                Key::Character(_) if self.intro_t.is_some() => {}
                 Key::Character(c) => {
                     if let Some(d) = c.chars().next().and_then(|c| c.to_digit(10)) { if (1..=8).contains(&d) {
                         self.shot = d as usize - 1;
@@ -381,9 +437,12 @@ fn main() {
     let shot = std::env::var("TEMPLE_SHOT").ok().and_then(|s| SHOTS.iter().position(|x| x.0 == s)).unwrap_or(2);
     let el = EventLoop::new().expect("event loop");
     let now = Instant::now();
-    let mut app = App { window: None, gpu: None, start: now, last: now, stats: Stats::default(), pending: None, exit_after, capture, shot, report: Vec::new(), load_ms: 0.0, tufts: Vec::new(), phys_ms: 0.0, phys_peak: 0.0, lightning_on: std::env::var("TEMPLE_NOLIGHTNING").is_err(), free: None, ui: ui::Ui::new(), menu: false, stats_on: false, cursor: (0.0, 0.0), slider_drag: false, stats_lines: Vec::new(), worst_ms: 0.0, last_fps: 0.0, capture_at: std::env::var("TEMPLE_CAPTURE_AT").ok().and_then(|v| v.parse().ok()).unwrap_or(2.0) };
+    let mut app = App { window: None, gpu: None, start: now, last: now, stats: Stats::default(), pending: None, exit_after, capture, shot, report: Vec::new(), load_ms: 0.0, tufts: Vec::new(), phys_ms: 0.0, phys_peak: 0.0, lightning_on: std::env::var("TEMPLE_NOLIGHTNING").is_err(), free: None, ui: ui::Ui::new(), menu: false, stats_on: false, cursor: (0.0, 0.0), slider_drag: false, stats_lines: Vec::new(), worst_ms: 0.0, last_fps: 0.0, intro_t: None, intro_ev: 0, title_on: false, title_a: 0.0, title_sp: 0.32, bars: 0.0, capture_at: std::env::var("TEMPLE_CAPTURE_AT").ok().and_then(|v| v.parse().ok()).unwrap_or(2.0) };
     app.menu = std::env::var("TEMPLE_MENU").is_ok(); app.stats_on = std::env::var("TEMPLE_STATS").is_ok();
-    if std::env::var("TEMPLE_SHOT").is_err() { let (_, p, t) = SHOTS[2]; app.free = Some(FreeCam::from_shot(p, t)); }
+    if std::env::var("TEMPLE_SHOT").is_err() {
+        let (_, p, t) = SHOTS[2]; app.free = Some(FreeCam::from_shot(p, t));
+        if std::env::var("TEMPLE_NOINTRO").is_err() { app.start_intro(); }   // v10: the flight opens the app; Esc or 'Skip intro'
+    }
     el.run_app(&mut app).expect("run");
     let r: Vec<_> = app.report.iter().skip(2).collect();
     if !r.is_empty() {

@@ -5,7 +5,7 @@ use fontdue::{Font, FontSettings};
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Rect, Stroke, Transform};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Action { Menu, Release, Lightning, Reset, Temple, Day, Land, Density, Stats, Rain, Auto, Freq, Hq }
+pub enum Action { Menu, Skip, Replay, Release, Lightning, Reset, Temple, Day, Land, Density, Stats, Rain, Auto, Freq, Hq }
 
 /// What the panel shows (owned by the app; the panel is redrawn when it changes).
 #[derive(Clone, PartialEq)]
@@ -15,12 +15,14 @@ pub struct State {
 }
 
 /// One image to draw: its pixels and where (window pixels).
-pub struct Layer { pub pix: Pixmap, pub x: f32, pub y: f32, pub dirty: bool }
+pub struct Layer { pub pix: Pixmap, pub x: f32, pub y: f32, pub dirty: bool, pub alpha: f32 }
 
 pub struct Ui {
     sans: Font, serif: Font, mono: Font,
     pub scale: f32,
-    pub layers: Vec<Option<Layer>>,               // 0 button, 1 panel, 2 hint, 3 stats
+    pub layers: Vec<Option<Layer>>,               // 0 button, 1 panel, 2 hint, 3 stats, 4 title, 5 skip
+    title_key: (i32, i32),
+    pub cine: bool,
     hits: Vec<(f32, f32, f32, f32, Action)>,      // window pixels
     pub slider: (f32, f32, f32),                  // x, width, y of the rain track (window pixels)
     last: Option<State>,
@@ -54,8 +56,8 @@ fn rrect(p: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, fill: Color, li
 impl Ui {
     pub fn new() -> Ui {
         Ui { sans: load("/System/Library/Fonts/SFNS.ttf", 0), serif: load("/System/Library/Fonts/Supplemental/Georgia.ttf", 0),
-             mono: load("/System/Library/Fonts/Menlo.ttc", 0), scale: 2.0, layers: (0..4).map(|_| None).collect(), hits: Vec::new(),
-             slider: (0.0, 0.0, 0.0), last: None, win: (0.0, 0.0) }
+             mono: load("/System/Library/Fonts/Menlo.ttc", 0), scale: 2.0, layers: (0..6).map(|_| None).collect(), hits: Vec::new(),
+             slider: (0.0, 0.0, 0.0), last: None, win: (0.0, 0.0), title_key: (-1, -1), cine: false }
     }
 
     fn measure(&self, font: &Font, s: &str, size: f32, track: f32) -> f32 {
@@ -95,7 +97,7 @@ impl Ui {
             let mut p = Pixmap::new(s, s).unwrap();
             rrect(&mut p, 0.5 * k, 0.5 * k, 37.0 * k, 37.0 * k, 10.0 * k, rgba(0x090b0f, 0.72), Some((rgba(0xffffff, 0.09), k)));
             for i in 0..3 { rrect(&mut p, 12.0 * k, (13.0 + i as f32 * 5.5) * k, 14.0 * k, 1.6 * k, 0.8 * k, rgba(TEXT, 0.9), None); }
-            self.layers[0] = Some(Layer { pix: p, x: win.0 - 54.0 * k, y: 16.0 * k, dirty: true });
+            self.layers[0] = Some(Layer { pix: p, x: win.0 - 54.0 * k, y: 16.0 * k, dirty: true, alpha: 0.85 });
             // hint, bottom centre
             let msg = "Drag to look · WASD / ZQSD to move · Shift to run · M menu";
             let tw = self.measure(&self.sans, msg, 12.0 * k, 0.0);
@@ -104,10 +106,12 @@ impl Ui {
             rrect(&mut p, 0.5, 0.5, hw - 1.0, hh - 1.0, hh / 2.0, rgba(0x090b0f, 0.62), Some((rgba(0xffffff, 0.09), k)));
             let sans = &self.sans as *const Font;
             self.text(&mut p, unsafe { &*sans }, msg, 14.0 * k, 18.5 * k, 12.0 * k, MUTED, 1.0, 0.0);
-            self.layers[2] = Some(Layer { pix: p, x: ((win.0 - hw) / 2.0).round(), y: win.1 - hh - 16.0 * k, dirty: true });
+            self.layers[2] = Some(Layer { pix: p, x: ((win.0 - hw) / 2.0).round(), y: win.1 - hh - 16.0 * k, dirty: true, alpha: 1.0 });
         }
         if resized || self.last.as_ref() != Some(st) { self.panel(st); self.last = Some(st.clone()); }
         if let Some(lines) = stats { self.stats(lines); } else if !st.stats { self.layers[3] = None; }
+        let vis = if self.cine { 0.0 } else { 1.0 };          // the cinematic hides the menu, its button and the hint (v10 body.cine)
+        for (i, a) in [(0usize, 0.85f32), (1, 1.0), (2, 1.0)] { if let Some(l) = &mut self.layers[i] { l.alpha = a * vis; } }
         self.hits.retain(|_| true);
     }
 
@@ -130,6 +134,7 @@ impl Ui {
             vec![(day_label, "Y", Action::Day, false)],
             vec![(land_label, "C", Action::Land, false), (dens_label, "N", Action::Density, false)],
             vec![("Stats", "P", Action::Stats, false)],
+            vec![("Replay flythrough", "", Action::Replay, false)],
         ];
         // content first on a tall transparent image, then cropped and laid on the panel background
         let mut p = Pixmap::new(pw.ceil() as u32, (760.0 * k).ceil() as u32).unwrap();
@@ -145,7 +150,7 @@ impl Ui {
         label(self, &mut p, "ACTION", &mut y);
         let cw = pw - 2.0 * pad;
         for row in &rows {
-            let n = if row.len() == 1 && !row[0].3 && row[0].2 == Action::Stats { 2 } else { row.len() };
+            let n = if row.len() == 1 && row[0].2 == Action::Stats { 2 } else { row.len() };
             let bw = (cw - gap * (n as f32 - 1.0)) / n as f32;
             for (i, (lab, key, act, primary)) in row.iter().enumerate() {
                 let bx = pad + i as f32 * (bw + gap);
@@ -158,8 +163,8 @@ impl Ui {
                 let tx = bx + (bw - (lw + 4.0 * k + kw)) / 2.0; let base = y + bh / 2.0 + 4.5 * k;
                 self.text(&mut p, sans, lab, tx, base, fs, col, 1.0, 0.0);
                 let kx = tx + lw + 4.0 * k;
-                rrect(&mut p, kx, base - 10.5 * k, kw, 14.0 * k, 4.0 * k, rgba(0, 0.0), Some((rgba(0xffffff, 0.09), k)));
-                self.text(&mut p, mono, key, kx + 4.0 * k, base - 1.0 * k, ks, MUTED, 1.0, 0.0);
+                if !key.is_empty() { rrect(&mut p, kx, base - 10.5 * k, kw, 14.0 * k, 4.0 * k, rgba(0, 0.0), Some((rgba(0xffffff, 0.09), k)));
+                self.text(&mut p, mono, key, kx + 4.0 * k, base - 1.0 * k, ks, MUTED, 1.0, 0.0); }
                 self.hits.push((px + bx, py + y, bw, bh, *act));
             }
             y += bh + gap;
@@ -197,7 +202,7 @@ impl Ui {
         let mut bg = Pixmap::new(pw.ceil() as u32, ph.ceil() as u32).unwrap();
         rrect(&mut bg, 0.5 * k, 0.5 * k, pw - k, ph - k, 14.0 * k, rgba(0x090b0f, 0.74), Some((rgba(0xffffff, 0.09), k)));
         bg.draw_pixmap(0, 0, p.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), None);
-        self.layers[1] = Some(Layer { pix: bg, x: px, y: py, dirty: true });
+        self.layers[1] = Some(Layer { pix: bg, x: px, y: py, dirty: true, alpha: 1.0 });
     }
 
     fn stats(&mut self, lines: &[String]) {
@@ -209,11 +214,51 @@ impl Ui {
         let mut p = Pixmap::new(w.ceil() as u32, h.ceil() as u32).unwrap();
         rrect(&mut p, 0.5 * k, 0.5 * k, w - k, h - k, 10.0 * k, rgba(0x090b0f, 0.72), Some((rgba(0xffffff, 0.09), k)));
         for (i, l) in lines.iter().enumerate() { self.text(&mut p, mono, l, 12.0 * k, 10.0 * k + (i as f32 + 0.78) * lh, fs, TEXT, 1.0, 0.0); }
-        self.layers[3] = Some(Layer { pix: p, x: 16.0 * k, y: 16.0 * k, dirty: true });
+        self.layers[3] = Some(Layer { pix: p, x: 16.0 * k, y: 16.0 * k, dirty: true, alpha: 1.0 });
+    }
+
+    /// The intro's title (v10 #title: light serif capitals, letter-spacing opening from .32 to .5 em, fading in and out) and
+    /// the 'Skip intro' pill above the bottom bar.
+    pub fn cine_layers(&mut self, on: bool, title_alpha: f32, spacing_em: f32, bars: f32) {
+        self.cine = on;
+        let k = self.scale; let (w, h) = self.win;
+        if !on { self.layers[4] = None; self.layers[5] = None; return; }
+        let size = (w / k * 0.044).clamp(22.0, 58.0) * k;
+        let key = ((spacing_em * 400.0) as i32, (title_alpha * 64.0) as i32);
+        if self.layers[4].is_none() || key.0 != self.title_key.0 {
+            self.title_key = key;
+            let serif = &self.serif as *const Font; let sans = &self.sans as *const Font; let (serif, sans) = unsafe { (&*serif, &*sans) };
+            let t = "TEMPLE OF THE STORM"; let sub = "BLENDER-BAKED RUINS · REAL-TIME PHYSICS";
+            let tw = self.measure(serif, t, size, size * spacing_em); let sw = self.measure(sans, sub, 11.0 * k, 11.0 * k * 0.34);
+            let lw = tw.max(sw) + 80.0 * k; let lh = size * 1.1 + 16.0 * k + 11.0 * k * 1.5 + 60.0 * k;
+            let mut p = Pixmap::new(lw.ceil() as u32, lh.ceil() as u32).unwrap();
+            // a soft dark halo behind the letters (v10 text-shadow 0 2px 30px)
+            for i in 0..6 { let g = i as f32 * 4.0 * k; rrect(&mut p, (lw - tw) / 2.0 - g, 30.0 * k - g * 0.6, tw + 2.0 * g, size * 1.1 + 2.0 * g * 0.6, size * 0.5, rgba(0, 0.035), None); }
+            self.text(&mut p, serif, t, (lw - tw) / 2.0, 30.0 * k + size * 0.88, size, TEXT, 1.0, size * spacing_em);
+            self.text(&mut p, sans, sub, (lw - sw) / 2.0, 30.0 * k + size * 1.1 + 16.0 * k + 11.0 * k, 11.0 * k, MUTED, 1.0, 11.0 * k * 0.34);
+            self.layers[4] = Some(Layer { pix: p, x: ((w - lw) / 2.0).round(), y: ((h - lh) / 2.0).round(), dirty: true, alpha: title_alpha });
+        }
+        if let Some(l) = &mut self.layers[4] { l.alpha = title_alpha; }
+        if self.layers[5].is_none() {
+            let sans = &self.sans as *const Font; let sans = unsafe { &*sans };
+            let t = "SKIP INTRO ›"; let tw = self.measure(sans, t, 12.0 * k, 12.0 * k * 0.12);
+            let (bw, bh) = (tw + 28.0 * k, 28.0 * k);
+            let mut p = Pixmap::new(bw.ceil() as u32, bh.ceil() as u32).unwrap();
+            rrect(&mut p, 0.5 * k, 0.5 * k, bw - k, bh - k, bh / 2.0, rgba(0, 0.0), Some((rgba(0xffffff, 0.09), k)));
+            self.text(&mut p, sans, t, 14.0 * k, 18.5 * k, 12.0 * k, MUTED, 1.0, 12.0 * k * 0.12);
+            self.layers[5] = Some(Layer { pix: p, x: w - bw - 22.0 * k, y: 0.0, dirty: true, alpha: 1.0 });
+        }
+        if let Some(l) = &mut self.layers[5] {
+            let bh = l.pix.height() as f32;
+            l.y = h - h * bars - 16.0 * k - bh;
+            self.hits.retain(|x| x.4 != Action::Skip);
+            self.hits.push((l.x, l.y, l.pix.width() as f32, bh, Action::Skip));
+        }
     }
 
     /// The control under a click (window pixels), if any.
     pub fn hit(&self, x: f32, y: f32) -> Option<Action> {
+        if self.cine { return self.hits.iter().find(|h| h.4 == Action::Skip && x >= h.0 && x <= h.0 + h.2 && y >= h.1 && y <= h.1 + h.3).map(|h| h.4); }
         self.hits.iter().rev().find(|h| x >= h.0 && x <= h.0 + h.2 && y >= h.1 && y <= h.1 + h.3).map(|h| h.4)
     }
     pub fn slider_value(&self, x: f32) -> f32 { ((x - self.slider.0) / self.slider.1).clamp(0.0, 1.0) }

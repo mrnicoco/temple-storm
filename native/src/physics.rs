@@ -178,9 +178,10 @@ impl Physics {
     }
 
     /// v11 releaseBoulders: n boulders from the north slope, rolling towards the temple at 9-12.5 m/s.
-    pub fn release(&mut self, n: usize) {
+    pub fn release(&mut self, n: usize) { self.release_in(n, -56.0, -46.0); }
+    pub fn release_in(&mut self, n: usize, z_min: f32, z_max: f32) {
         for i in 0..n {
-            let (x, z, r) = (self.rng.range(-6.0, 6.0), self.rng.range(-56.0, -46.0), self.rng.range(1.1, 2.1));
+            let (x, z, r) = (self.rng.range(-6.0, 6.0), self.rng.range(z_min, z_max), self.rng.range(1.1, 2.1));
             let (tx, tz) = (self.rng.range(-5.0, 5.0), -4.0);
             let d = ((tx - x) * (tx - x) + (tz - z) * (tz - z)).sqrt(); let sp = self.rng.range(9.0, 12.5);
             let y = self.height_at(x, z) + r + 0.6 + i as f32 * 0.3;

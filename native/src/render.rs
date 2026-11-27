@@ -180,8 +180,9 @@ pub struct Renderer {
     pub dense: bool,
     pub hq: bool,
     pub rain_base: f32,
+    pub bars: f32,                    // cinematic bars (fraction of the height)
     ui_pso: [Retained<ProtocolObject<dyn MTLRenderPipelineState>>; 2],
-    ui_tex: Vec<Option<(Tex, [f32; 4])>>,
+    ui_tex: Vec<Option<(Tex, [f32; 5])>>,   // texture; x, y, w, h, opacity
     pub day_target: f32,
     rain_level: f32,
     fire_k: f32,
@@ -541,7 +542,7 @@ impl Renderer {
             scene.meshes.len(), scene.vertices.len(), scene.indices.len() / 3, counts[0], counts[1], counts[2], counts[3], counts[4], counts[5]);
         Renderer { device, scene_pso, tone_pso, tone_pso_capture, depth_state, s_rep, s_clamp, vb, ib, draws, textures, shadow_pso, moon_pso, shadow_depth_state, brz_shadow, moon_shadow, brz_static, moon_static, live_dynamic: false, damage: Damage { n: 0, ns: 0, pad: [0; 2], pts: [Vec4::ZERO; 96], scorch: [Vec4::ZERO; 20] }, local_centers: scene.meshes.iter().map(|m| m.local_center).collect(), radii: scene.meshes.iter().map(|m| m.radius).collect(), dyn_rocks: Vec::new(), rest_sig: 0, rest_frame: 0, trample, moon_dirty: true, brz_dirty: true, casters, fires, rng: Rng(0x9E3779B97F4A7C15),
             sky_pso, flame_pso, sky_depth_state, flame_depth_state, flipbook, flames: Vec::new(), bloom_k, bloom: Vec::new(), rain_pso, rain_near, rain_far, rain_on: std::env::var("TEMPLE_NORAIN").is_err(), parts, part_gpu, part_k, part_pso, drips, mist_timer: -1.0, bursts: [false; 2], occ3d, fog_scat, fog_integ, fog_k, fog_ping: 0, fog_frame: 0, fog_prev: None, flash: Vec4::new(0.0, 1.0, 0.0, 0.0),
-            bolt_pso, bolt_segs, bolt_n: 0, bolt_u: BoltU { t: 0.0, stroke: 0.0, lead: 0.0, on: 0.0 }, hemi_base: (Vec4::ZERO, Vec4::ZERO), moon_dir_last: Vec3::ZERO, scorches: Vec::new(), day_t: 0.0, cool_w, land_on: true, dense: true, hq: true, rain_base: RAIN_LEVEL, ui_pso, ui_tex: (0..4).map(|_| None).collect(), day_target: 0.0, rain_level: RAIN_LEVEL, fire_k: 1.0, smoke_k: 0.0, fog_p: [0.025, 0.3, 0.08, 0.035],
+            bolt_pso, bolt_segs, bolt_n: 0, bolt_u: BoltU { t: 0.0, stroke: 0.0, lead: 0.0, on: 0.0 }, hemi_base: (Vec4::ZERO, Vec4::ZERO), moon_dir_last: Vec3::ZERO, scorches: Vec::new(), day_t: 0.0, cool_w, land_on: true, dense: true, hq: true, rain_base: RAIN_LEVEL, bars: 0.0, ui_pso, ui_tex: (0..4).map(|_| None).collect(), day_target: 0.0, rain_level: RAIN_LEVEL, fire_k: 1.0, smoke_k: 0.0, fog_p: [0.025, 0.3, 0.08, 0.035],
             grass_pso, grass_fill, grass, blade_vb, blade_ib, fine_h, grass_on: std::env::var("TEMPLE_NOGRASS").is_err(), last_time: 0.0, frame_no: 0, hdr: None, depth: None, nrm: None, ssr: None, ssr_k, ssr_on: std::env::var("TEMPLE_NOSSR").is_err(), size: (0, 0), frame, exposure: 1.3, stats }
     }
 
@@ -1148,13 +1149,15 @@ impl Renderer {
             e.setRenderPipelineState(if capture { &self.tone_pso_capture } else { &self.tone_pso });
             e.setFragmentTexture_atIndex(Some(hdr), 0);
             e.setFragmentTexture_atIndex(Some(&self.bloom[0]), 1);
-            let post = Post { exposure: self.exposure, bloom: if std::env::var("TEMPLE_NOBLOOM").is_ok() || !self.hq { 0.0 } else { 0.55 }, aspect: w as f32 / h as f32, time, debug: match std::env::var("TEMPLE_DEBUG").as_deref() { Ok("nan") => 1.0, Ok("hot") => 2.0, _ => 0.0 }, pad: [self.frame.rain.y, 0.0, 0.0] };
+            let post = Post { exposure: self.exposure, bloom: if std::env::var("TEMPLE_NOBLOOM").is_ok() || !self.hq { 0.0 } else { 0.55 }, aspect: w as f32 / h as f32, time, debug: match std::env::var("TEMPLE_DEBUG").as_deref() { Ok("nan") => 1.0, Ok("hot") => 2.0, _ => 0.0 }, pad: [self.frame.rain.y, self.bars, 0.0] };
             e.setFragmentBytes_length_atIndex(NonNull::from(&post).cast(), std::mem::size_of::<Post>(), 0);
             e.drawPrimitives_vertexStart_vertexCount(MTLPrimitiveType::Triangle, 0, 3);
             e.setRenderPipelineState(&self.ui_pso[capture as usize]);
             for (t, r) in self.ui_tex.iter().flatten() {
-                let q = UiQuad { rect: *r, screen: [w as f32, h as f32, 0.0, 0.0] };
+                if r[4] <= 0.001 { continue; }
+                let q = UiQuad { rect: [r[0], r[1], r[2], r[3]], screen: [w as f32, h as f32, r[4], 0.0] };
                 e.setVertexBytes_length_atIndex(NonNull::from(&q).cast(), std::mem::size_of::<UiQuad>(), 0);
+                e.setFragmentBytes_length_atIndex(NonNull::from(&q).cast(), std::mem::size_of::<UiQuad>(), 0);
                 e.setFragmentTexture_atIndex(Some(t), 0);
                 e.drawPrimitives_vertexStart_vertexCount(MTLPrimitiveType::TriangleStrip, 0, 4);
             }
@@ -1164,12 +1167,13 @@ impl Renderer {
 
     /// The interface layers (v11 menu): uploaded when redrawn.
     pub fn set_ui(&mut self, layers: &mut [Option<crate::ui::Layer>]) {
+        if self.ui_tex.len() < layers.len() { self.ui_tex.resize_with(layers.len(), || None); }
         for (i, l) in layers.iter_mut().enumerate() {
             match l {
                 None => self.ui_tex[i] = None,
                 Some(l) => {
                     let (pw, ph) = (l.pix.width() as usize, l.pix.height() as usize);
-                    let rect = [l.x, l.y, pw as f32, ph as f32];
+                    let rect = [l.x, l.y, pw as f32, ph as f32, l.alpha];
                     if !l.dirty { if let Some((_, r)) = &mut self.ui_tex[i] { *r = rect; } continue; }
                     l.dirty = false;
                     let need = self.ui_tex[i].as_ref().map(|(t, _)| unsafe { t.width() != pw || t.height() != ph }).unwrap_or(true);

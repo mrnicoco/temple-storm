@@ -1099,7 +1099,7 @@ static float3 acesTone(float3 c, float exposure) {
     const float3x3 outM = float3x3(float3(1.60475, -0.10208, -0.00327), float3(-0.53108, 1.10813, -0.07276), float3(-0.07367, -0.00605, 1.07602));
     return toSRGB(saturate(outM * rrtOdt(inM * c)));
 }
-struct Post { float exposure; float bloom; float aspect; float time; float debug; float flash; float pad1; float pad2; };
+struct Post { float exposure; float bloom; float aspect; float time; float debug; float flash; float bars; float pad2; };   // bars: cinematic bars, fraction of the height
 static bool badf(float3 v) { uint3 b = as_type<uint3>(v) & 0x7f800000u; return any(b == 0x7f800000u); }   // NaN or Inf, robust to fast math
 // Scene + bloom, ACES, then the v11 grade on the sRGB image: slight chromatic aberration, desaturation, cool tint, lifted
 // blue shadows, contrast, vignette, grain. The target is not sRGB: the grade's output is written as is.
@@ -1125,17 +1125,18 @@ fragment float4 fs_tonemap(FsOut in [[stage_in]], texture2d<float> hdr [[texture
     col *= 1.0 - smoothstep(0.18, 0.95, r2) * 0.62;
     float n = fract(sin(dot(u * 1371.3, float2(12.9898, 78.233)) + P.time * 3.17) * 43758.5453);
     col += (n - 0.5) * 0.045;
+    if (in.uv.y < P.bars || in.uv.y > 1.0 - P.bars) col = 0.0;        // v10 cinematic bars
     return float4(saturate(col), 1.0);
 }
 
 // ---- interface (the v11 menu, stats, hint): premultiplied images over the final image ----
-struct UiQuad { float4 rect; float4 screen; };                     // x, y, w, h in pixels; screen size
+struct UiQuad { float4 rect; float4 screen; };                     // screen.z: opacity                     // x, y, w, h in pixels; screen size
 struct UiOut { float4 pos [[position]]; float2 uv; };
 vertex UiOut vs_ui(uint vid [[vertex_id]], constant UiQuad& q [[buffer(0)]]) {
     float2 uv = float2(vid & 1, vid >> 1), p = q.rect.xy + uv * q.rect.zw;
     UiOut o; o.pos = float4(p.x / q.screen.x * 2.0 - 1.0, 1.0 - p.y / q.screen.y * 2.0, 0.0, 1.0); o.uv = uv; return o;
 }
-fragment float4 fs_ui(UiOut in [[stage_in]], texture2d<float> t [[texture(0)]]) {
+fragment float4 fs_ui(UiOut in [[stage_in]], texture2d<float> t [[texture(0)]], constant UiQuad& q [[buffer(0)]]) {
     constexpr sampler s(filter::linear, address::clamp_to_edge);
-    return t.sample(s, in.uv);
+    return t.sample(s, in.uv) * q.screen.z;
 }
